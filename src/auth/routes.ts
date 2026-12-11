@@ -1,0 +1,231 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { MultiTenancyConfig } from '../config.ts'
+import type { TenantStore } from '../store/tenant-store.ts'
+import { toPublicUser, type TenantUser } from '../store/types.ts'
+import { encodeSessionCookie, formatClearCookie, formatSetCookie } from './cookie.ts'
+import { renderLoginPageHtml } from './login-page.ts'
+
+export const AUTH_BASE_PATH = '/plugins/dsh-multi-tenancy/auth'
+
+export interface AuthRoutesDeps {
+  store: TenantStore
+  getConfig: () => MultiTenancyConfig
+  isSecure: () => boolean
+  authenticateRequest: (req: IncomingMessage) => TenantUser | undefined
+  onUserRevoked: (userId: string) => void
+  onUserCreated?: (user: TenantUser) => Promise<void>
+}
+
+interface LoginAttemptState {
+  count: number
+  resetAt: number
+}
+
+const MAX_ATTEMPTS = 10
+const WINDOW_MS = 5 * 60 * 1000
+const MAX_JSON_BODY = 64 * 1024
+
+export async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buf.byteLength
+    if (total > MAX_JSON_BODY) {
+      throw new Error('请求体过大')
+    }
+    chunks.push(buf)
+  }
+  const text = Buffer.concat(chunks).toString('utf8').trim()
+  if (!text) return {} as T
+  return JSON.parse(text) as T
+}
+
+export function sendJson(res: ServerResponse, status: number, payload: unknown, extraHeaders?: Record<string, string>): void {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    ...extraHeaders,
+  })
+  res.end(JSON.stringify(payload))
+}
+
+export function createAuthHandlers(deps: AuthRoutesDeps) {
+  const attempts = new Map<string, LoginAttemptState>()
+
+  function clientKey(req: IncomingMessage): string {
+    return req.socket?.remoteAddress ?? 'unknown'
+  }
+
+  function checkRateLimit(key: string): boolean {
+    const now = Date.now()
+    const state = attempts.get(key)
+    if (!state || state.resetAt <= now) return true
+    return state.count < MAX_ATTEMPTS
+  }
+
+  function recordFailure(key: string): void {
+    const now = Date.now()
+    const state = attempts.get(key)
+    if (!state || state.resetAt <= now) {
+      attempts.set(key, { count: 1, resetAt: now + WINDOW_MS })
+    } else {
+      state.count += 1
+    }
+  }
+
+  function clearFailures(key: string): void {
+    attempts.delete(key)
+  }
+
+  const handleLoginPage = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405)
+      res.end()
+      return
+    }
+    // 已登录用户访问 /login 直接跳回主页
+    if (deps.authenticateRequest(req)) {
+      res.writeHead(302, { location: '/', 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
+    const html = renderLoginPageHtml({ needsBootstrap: !deps.store.hasAnyAdmin() })
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+    })
+    res.end(req.method === 'HEAD' ? undefined : html)
+  }
+
+  const handleAuthPrefix = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname
+    const subPath = pathname.slice(AUTH_BASE_PATH.length)
+
+    if (subPath === '/status' && req.method === 'GET') {
+      const cfg = deps.getConfig()
+      const needsBootstrap = !deps.store.hasAnyAdmin()
+      const user = deps.authenticateRequest(req)
+      sendJson(res, 200, {
+        ok: true,
+        enabled: cfg.enabled,
+        needsBootstrap,
+        authenticated: Boolean(user),
+        user: user ? toPublicUser(user) : null,
+      })
+      return
+    }
+
+    if (subPath === '/me' && req.method === 'GET') {
+      const user = deps.authenticateRequest(req)
+      if (!user) {
+        sendJson(res, 401, { ok: false, error: '未登录' })
+        return
+      }
+      sendJson(res, 200, { ok: true, user: toPublicUser(user) })
+      return
+    }
+
+    if (subPath === '/bootstrap' && req.method === 'POST') {
+      if (deps.store.hasAnyAdmin()) {
+        sendJson(res, 409, { ok: false, error: '系统管理员已初始化，请直接登录' })
+        return
+      }
+      try {
+        const body = await readJsonBody<{ username?: string; password?: string; displayName?: string }>(req)
+        const user = await deps.store.createUser({
+          username: body.username ?? '',
+          password: body.password ?? '',
+          displayName: body.displayName || '系统管理员',
+          role: 'admin',
+          allowShell: true,
+        })
+        if (deps.onUserCreated) {
+          await deps.onUserCreated(user)
+        }
+        const cfg = deps.getConfig()
+        const token = encodeSessionCookie(user.id, user.tokenVersion, deps.store.getSigningSecret(), cfg.cookieMaxAgeDays)
+        sendJson(
+          res,
+          200,
+          { ok: true, user: toPublicUser(user) },
+          { 'set-cookie': formatSetCookie(token.value, token.expiresAt, token.maxAgeSeconds, deps.isSecure()) },
+        )
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '初始化失败' })
+      }
+      return
+    }
+
+    if (subPath === '/login' && req.method === 'POST') {
+      const key = clientKey(req)
+      if (!checkRateLimit(key)) {
+        sendJson(res, 429, { ok: false, error: '登录尝试过于频繁，请 5 分钟后再试' })
+        return
+      }
+      try {
+        const body = await readJsonBody<{ username?: string; password?: string }>(req)
+        const user = deps.store.authenticate(body.username ?? '', body.password ?? '')
+        if (!user) {
+          recordFailure(key)
+          sendJson(res, 401, { ok: false, error: '用户名或密码错误，或账号已被禁用' })
+          return
+        }
+        clearFailures(key)
+        const cfg = deps.getConfig()
+        const token = encodeSessionCookie(user.id, user.tokenVersion, deps.store.getSigningSecret(), cfg.cookieMaxAgeDays)
+        sendJson(
+          res,
+          200,
+          { ok: true, user: toPublicUser(user) },
+          { 'set-cookie': formatSetCookie(token.value, token.expiresAt, token.maxAgeSeconds, deps.isSecure()) },
+        )
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '请求格式错误' })
+      }
+      return
+    }
+
+    if (subPath === '/logout' && req.method === 'POST') {
+      sendJson(res, 200, { ok: true }, { 'set-cookie': formatClearCookie(deps.isSecure()) })
+      return
+    }
+
+    if (subPath === '/change-password' && req.method === 'POST') {
+      const current = deps.authenticateRequest(req)
+      if (!current) {
+        sendJson(res, 401, { ok: false, error: '请先登录' })
+        return
+      }
+      try {
+        const body = await readJsonBody<{ currentPassword?: string; newPassword?: string }>(req)
+        if (!deps.store.authenticate(current.username, body.currentPassword ?? '')) {
+          sendJson(res, 400, { ok: false, error: '当前密码不正确' })
+          return
+        }
+        const updated = await deps.store.updateUser(current.id, { password: body.newPassword ?? '' })
+        deps.onUserRevoked(updated.id)
+        const cfg = deps.getConfig()
+        const token = encodeSessionCookie(
+          updated.id,
+          updated.tokenVersion,
+          deps.store.getSigningSecret(),
+          cfg.cookieMaxAgeDays,
+        )
+        sendJson(
+          res,
+          200,
+          { ok: true },
+          { 'set-cookie': formatSetCookie(token.value, token.expiresAt, token.maxAgeSeconds, deps.isSecure()) },
+        )
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '修改密码失败' })
+      }
+      return
+    }
+
+    sendJson(res, 404, { ok: false, error: 'Not Found' })
+  }
+
+  return { handleLoginPage, handleAuthPrefix }
+}

@@ -1,0 +1,110 @@
+export interface ClientTenantUser {
+    id: string;
+    username: string;
+    displayName: string;
+    role: 'admin' | 'user';
+    disabled: boolean;
+    tokenVersion: number;
+    allowedModels: string[];
+    defaultModel?: string;
+    allowedPlugins: string[];
+    allowedTools: string[];
+    deniedTools: string[];
+    allowShell: boolean;
+    workspaceId?: string;
+    workspaceDir?: string;
+    quota: {
+        dailyRequests: number;
+        dailyTokens: number;
+        monthlyTokens: number;
+    };
+    sessionCount?: number;
+    usage?: {
+        daily: {
+            requests: number;
+            inputTokens: number;
+            outputTokens: number;
+            totalTokens: number;
+        };
+        monthlyTokens: number;
+    };
+}
+export interface AdminOverviewPayload {
+    config: {
+        enabled: boolean;
+        allowLaunchTokenBypass: boolean;
+        cookieMaxAgeDays: number;
+        allowAdminViewAllSessions: boolean;
+        tenantWorkspaceRoot: string;
+    };
+    users: ClientTenantUser[];
+    tools: Array<{
+        name: string;
+        description: string;
+        category: string;
+        highRisk: boolean;
+    }>;
+    models: Array<{
+        id: string;
+        provider: string;
+        model: string;
+        label: string;
+    }>;
+    plugins: Array<{
+        id: string;
+        name: string;
+        enabled: boolean;
+    }>;
+}
+export declare function readInjectedUser(): ClientTenantUser | null;
+export interface AuthStatusPayload {
+    enabled: boolean;
+    needsBootstrap: boolean;
+    authenticated: boolean;
+    user: ClientTenantUser | null;
+}
+export declare function fetchAuthStatus(): Promise<AuthStatusPayload>;
+export declare function bootstrapAdmin(input: {
+    username: string;
+    password: string;
+    displayName?: string;
+}): Promise<ClientTenantUser>;
+export declare function loginWithPassword(username: string, password: string): Promise<ClientTenantUser>;
+export declare function fetchCurrentUser(): Promise<ClientTenantUser | null>;
+export declare function logoutCurrentUser(): Promise<void>;
+export declare function changeMyPassword(currentPassword: string, newPassword: string): Promise<void>;
+export declare function fetchAdminOverview(): Promise<AdminOverviewPayload>;
+export declare function createTenantUser(input: {
+    username: string;
+    password: string;
+    displayName?: string;
+    role: 'admin' | 'user';
+    allowShell: boolean;
+    allowedModels: string[];
+    allowedPlugins: string[];
+    allowedTools: string[];
+    deniedTools: string[];
+    quota: {
+        dailyRequests: number;
+        dailyTokens: number;
+        monthlyTokens: number;
+    };
+}): Promise<ClientTenantUser>;
+export declare function updateTenantUser(userId: string, patch: Partial<{
+    displayName: string;
+    role: 'admin' | 'user';
+    disabled: boolean;
+    password: string;
+    allowShell: boolean;
+    allowedModels: string[];
+    allowedPlugins: string[];
+    allowedTools: string[];
+    deniedTools: string[];
+    quota: {
+        dailyRequests: number;
+        dailyTokens: number;
+        monthlyTokens: number;
+    };
+}>): Promise<ClientTenantUser>;
+export declare function revokeTenantUser(userId: string): Promise<void>;
+export declare function deleteTenantUser(userId: string): Promise<void>;

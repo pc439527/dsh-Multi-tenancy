@@ -1,0 +1,222 @@
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import { createMultiTenancyPolicy } from './access/policy.ts'
+import { installSessionOwnershipHook, type SessionControllerLike } from './access/session-owner.ts'
+import { ensureUserWorkspace, type WorkspaceRegistryLike } from './access/workspace-isolator.ts'
+import { ADMIN_API_BASE_PATH, createAdminApiHandler } from './api/admin-routes.ts'
+import { TenantConnectionGuard, type ConnectionLike, type RemoteAccessLike } from './auth/connection-guard.ts'
+import { AUTH_BASE_PATH, createAuthHandlers } from './auth/routes.ts'
+import { Config, resolveConfig, type MultiTenancyConfig } from './config.ts'
+import { installModelGovernanceHook, type ModelControllerLike } from './llm/model-governor.ts'
+import { createLlmQuotaInterceptor } from './llm/quota-tracker.ts'
+import { collectToolCatalog, type ToolsServiceLike } from './plugins/catalog.ts'
+import { installGlobalToolGuard } from './plugins/tool-governor.ts'
+import { TenantStore } from './store/tenant-store.ts'
+
+export const name = 'multi-tenancy'
+export const inject: string[] = []
+export { Config }
+
+interface LooseContext {
+  get(service: string): unknown
+  on(event: string, listener: (...args: unknown[]) => unknown): () => void
+  inject(services: string[], callback: (ctx: LooseContext) => void): void
+  effect(callback: () => (() => void | Promise<void>) | void, label?: string): () => void
+  logger?: { info(...args: unknown[]): void; warn(...args: unknown[]): void; error(...args: unknown[]): void }
+}
+
+function resolveDshDataRoot(ctx: LooseContext): string {
+  const homePaths = ctx.get('homePaths') as { home?: string; storagesDir?: string } | undefined
+  if (homePaths?.home) return homePaths.home
+  return join(homedir(), '.dsh')
+}
+
+export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyConfig>): Promise<void> {
+  const ctx = rawCtx as unknown as LooseContext
+  const getConfig = (): MultiTenancyConfig => resolveConfig(rawConfig)
+
+  const dataRoot = resolveDshDataRoot(ctx)
+  const storePath = join(dataRoot, 'storages', 'multi-tenancy.json')
+  const store = new TenantStore(storePath)
+  await store.load()
+
+  const cfg = getConfig()
+  const workspaceRoot = cfg.tenantWorkspaceRoot
+    ? resolve(cfg.tenantWorkspaceRoot)
+    : join(dataRoot, 'tenants')
+
+  // 如果插件设置里填了初始管理员账号密码且尚无管理员，自动初始化
+  if (cfg.initialAdminUsername && cfg.initialAdminPassword) {
+    try {
+      const bootstrapped = await store.ensureBootstrapAdmin(cfg.initialAdminUsername, cfg.initialAdminPassword)
+      if (bootstrapped) {
+        ctx.logger?.info(`[multi-tenancy] 已从插件配置初始化管理员账号: ${bootstrapped.username}`)
+      }
+    } catch (error) {
+      ctx.logger?.warn('[multi-tenancy] 从配置初始化管理员失败:', error)
+    }
+  }
+
+  const guard = new TenantConnectionGuard(store, getConfig)
+  let remoteAccessRef: RemoteAccessLike | undefined
+  let workspaceRegistryRef: WorkspaceRegistryLike | undefined
+  let toolsRef: ToolsServiceLike | undefined
+  let sessionControllerRef: (SessionControllerLike & ModelControllerLike) | undefined
+
+  const provisionUserWorkspace = async (user: NonNullable<ReturnType<TenantStore['getUserById']>>) => {
+    try {
+      await ensureUserWorkspace(user, workspaceRoot, store, workspaceRegistryRef)
+    } catch (error) {
+      ctx.logger?.warn(`[multi-tenancy] 为用户 ${user.username} 创建隔离工作区失败:`, error)
+    }
+  }
+
+  // 确保已有用户都已初始化隔离工作区
+  for (const user of store.listUsers()) {
+    if (!user.workspaceDir) {
+      void provisionUserWorkspace(user)
+    }
+  }
+
+  // 1. 注册 remoteAccess RBAC 策略
+  ctx.inject(['remoteAccess'], (raCtx) => {
+    const remoteAccess = raCtx.get('remoteAccess') as RemoteAccessLike & {
+      registerPolicy(kind: string, policy: unknown): () => void
+    }
+    remoteAccessRef = remoteAccess
+    const policy = createMultiTenancyPolicy(store, getConfig)
+    raCtx.effect(() => remoteAccess.registerPolicy('tenant-user', policy), 'multi-tenancy: remoteAccess policy')
+  })
+
+  // 2. 包装 connection 鉴权网关
+  ctx.inject(['connection'], (connCtx) => {
+    const connection = connCtx.get('connection') as ConnectionLike
+    connCtx.effect(() => guard.installOnConnection(connection), 'multi-tenancy: connection guard')
+    connCtx.effect(() => () => guard.disposeAll(), 'multi-tenancy: peer pool cleanup')
+  })
+
+  // 3. 挂载登录页、认证路由与管理员 API 路由 + index 注入
+  ctx.inject(['webServer'], (webCtx) => {
+    const webServer = webCtx.get('webServer') as {
+      protocol?: string
+      register(route: { kind: 'exact' | 'prefix'; path: string; handler: (req: never, res: never) => Promise<void> }): () => void
+    }
+
+    const isSecure = () => webServer.protocol === 'https:'
+    const authHandlers = createAuthHandlers({
+      store,
+      getConfig,
+      isSecure,
+      authenticateRequest: (req) => guard.authenticateRequest(req),
+      onUserRevoked: (userId) => guard.revokeUser(userId),
+      onUserCreated: provisionUserWorkspace,
+    })
+
+    const adminHandler = createAdminApiHandler({
+      store,
+      getConfig,
+      authenticateRequest: (req) => guard.authenticateRequest(req),
+      onUserRevoked: (userId) => guard.revokeUser(userId),
+      onPolicyChanged: () => remoteAccessRef?.invalidate(),
+      onUserCreated: provisionUserWorkspace,
+      listTools: () => collectToolCatalog(toolsRef),
+      listModels: async () => {
+        if (!sessionControllerRef) return []
+        const catalog = await sessionControllerRef.modelCatalog()
+        const rows: Array<{ id: string; provider: string; model: string; label: string }> = []
+        for (const group of catalog.groups) {
+          for (const m of group.models) {
+            rows.push({
+              id: `${group.id}/${m.id}`,
+              provider: group.id,
+              model: m.id,
+              label: `${group.label ?? group.id} / ${m.label ?? m.id}`,
+            })
+          }
+        }
+        return rows
+      },
+      listPlugins: async () => {
+        const inventory = ctx.get('pluginInventory') as {
+          list?: () => Promise<{ entries?: Array<{ id?: string; name?: string; enabled?: boolean }> }>
+        } | undefined
+        if (!inventory?.list) return []
+        const snap = await inventory.list()
+        return (snap.entries ?? [])
+          .filter((e) => e.id || e.name)
+          .map((e) => ({
+            id: e.id ?? e.name ?? '',
+            name: e.name ?? e.id ?? '',
+            enabled: e.enabled !== false,
+          }))
+      },
+    })
+
+    webCtx.effect(
+      () =>
+        webServer.register({
+          kind: 'exact',
+          path: '/login',
+          handler: authHandlers.handleLoginPage as never,
+        }),
+      'multi-tenancy: /login route',
+    )
+    webCtx.effect(
+      () =>
+        webServer.register({
+          kind: 'prefix',
+          path: AUTH_BASE_PATH,
+          handler: authHandlers.handleAuthPrefix as never,
+        }),
+      'multi-tenancy: auth routes',
+    )
+    webCtx.effect(
+      () =>
+        webServer.register({
+          kind: 'prefix',
+          path: ADMIN_API_BASE_PATH,
+          handler: adminHandler as never,
+        }),
+      'multi-tenancy: admin api routes',
+    )
+
+    webCtx.on('webserver/index-inject', (table) => {
+      if (Array.isArray(table)) {
+        guard.appendIndexInjections(table as Array<{ kind: string; name: string; value: unknown }>, remoteAccessRef)
+      }
+    })
+  })
+
+  // 4. 捕获工作区注册表引用
+  ctx.inject(['workspaceRegistry'], (wsCtx) => {
+    workspaceRegistryRef = wsCtx.get('workspaceRegistry') as WorkspaceRegistryLike
+  })
+
+  // 5. 会话归属自动绑定 & 模型白名单过滤
+  ctx.inject(['sessionController'], (scCtx) => {
+    const controller = scCtx.get('sessionController') as SessionControllerLike & ModelControllerLike
+    sessionControllerRef = controller
+    scCtx.effect(
+      () => installSessionOwnershipHook(controller, store, remoteAccessRef),
+      'multi-tenancy: session ownership hook',
+    )
+    scCtx.effect(
+      () => installModelGovernanceHook(controller, store),
+      'multi-tenancy: model governance hook',
+    )
+  })
+
+  // 6. 工具权限强制守卫
+  ctx.inject(['tools'], (toolCtx) => {
+    const tools = toolCtx.get('tools') as ToolsServiceLike
+    toolsRef = tools
+    toolCtx.effect(() => installGlobalToolGuard(tools, store), 'multi-tenancy: global tool guard')
+  })
+
+  // 7. LLM 流式推理配额与模型守卫
+  ctx.inject(['llm'], (llmCtx) => {
+    const interceptor = createLlmQuotaInterceptor(store)
+    llmCtx.on('llm/stream', interceptor as (...args: unknown[]) => unknown)
+  })
+}

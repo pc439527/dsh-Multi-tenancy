@@ -1,0 +1,89 @@
+export type TenantRole = 'admin' | 'user'
+
+export interface UserQuota {
+  /** 每日最大请求次数；0 表示不限制 */
+  dailyRequests: number
+  /** 每日最大 Token 消耗（input + output）；0 表示不限制 */
+  dailyTokens: number
+  /** 每月最大 Token 消耗（input + output）；0 表示不限制 */
+  monthlyTokens: number
+}
+
+export interface TenantUser {
+  id: string
+  username: string
+  displayName: string
+  passwordHash: string
+  role: TenantRole
+  disabled: boolean
+  /** 每次改密或管理员强制下线时递增，立即吊销旧 Cookie 与活跃 WS 连接 */
+  tokenVersion: number
+  /** 允许使用的模型 ID 列表（格式 `provider/model` 或 `model`）；空数组表示允许全部已配置模型 */
+  allowedModels: string[]
+  /** 默认推荐模型（可选） */
+  defaultModel?: string
+  /** 允许使用的插件/工具分组 ID 列表；null 表示继承默认策略 */
+  allowedPlugins: string[]
+  /** 允许调用的工具白名单（为空时按 allowShell + deniedTools 决定） */
+  allowedTools: string[]
+  /** 显式禁止的工具黑名单 */
+  deniedTools: string[]
+  /** 是否允许使用高危本地 Shell 工具（bash/pwsh/terminal）；普通用户默认 false */
+  allowShell: boolean
+  /** 绑定的专属工作区 ID 与目录 */
+  workspaceId?: string
+  workspaceDir?: string
+  quota: UserQuota
+  createdAt: number
+  updatedAt: number
+}
+
+export type TenantUserPublic = Omit<TenantUser, 'passwordHash'>
+
+export interface UsageBucket {
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+}
+
+export interface TenantStoreData {
+  version: 1
+  /** Base64url 编码的 32 字节 HMAC-SHA256 签名密钥 */
+  signingSecret: string
+  users: Record<string, TenantUser>
+  /** sessionId -> userId */
+  sessionOwners: Record<string, string>
+  /** workspaceId -> userId */
+  workspaceOwners: Record<string, string>
+  /** userId -> YYYY-MM-DD -> UsageBucket */
+  dailyUsage: Record<string, Record<string, UsageBucket>>
+}
+
+export interface TenantPrincipal {
+  readonly kind: 'tenant-user'
+  readonly userId: string
+  readonly username: string
+  readonly role: TenantRole
+}
+
+export const DEFAULT_USER_QUOTA: UserQuota = {
+  dailyRequests: 0,
+  dailyTokens: 0,
+  monthlyTokens: 0,
+}
+
+export const SHELL_TOOL_NAMES = new Set<string>([
+  'bash',
+  'bash_persistent',
+  'pwsh',
+  'pwsh_persistent',
+  'terminal',
+  'run_command',
+  'shell',
+])
+
+export function toPublicUser(user: TenantUser): TenantUserPublic {
+  const { passwordHash: _passwordHash, ...rest } = user
+  return rest
+}

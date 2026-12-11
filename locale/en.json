@@ -1,0 +1,6 @@
+{
+  "plugin": {
+    "title": "Multi-Tenancy & RBAC",
+    "description": "Unified login authentication, user & role management, session/workspace isolation, plugin/tool governance, and model API quota control"
+  }
+}

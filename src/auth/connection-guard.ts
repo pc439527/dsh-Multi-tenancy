@@ -1,0 +1,206 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { MultiTenancyConfig } from '../config.ts'
+import type { TenantStore } from '../store/tenant-store.ts'
+import { toPublicUser, type TenantPrincipal, type TenantUser } from '../store/types.ts'
+import { decodeSessionCookie, extractCookie } from './cookie.ts'
+
+export interface PeerLike {
+  readonly id: string
+  readonly principal: unknown
+  dispose(): Promise<void>
+}
+
+export interface ConnectionLike {
+  authorizeIndex(req: IncomingMessage, res: ServerResponse): boolean
+  admit(req: IncomingMessage): { peer: PeerLike } | { rejection: number }
+  admitConnection(req: IncomingMessage): { peer: PeerLike; release: () => Promise<void> } | { rejection: number }
+  isTrusted(req: IncomingMessage): boolean
+  createPeer(options: { principal: unknown; interactions?: 'answer' | 'none' }): PeerLike
+}
+
+export interface RemoteAccessLike {
+  snapshotFor(principal: unknown): unknown
+  invalidate(principal?: unknown): void
+}
+
+export const TENANT_USER_GLOBAL_KEY = '__DSH_TENANT_USER__'
+const REMOTE_ACCESS_SNAPSHOT_KEY = '__DSH_REMOTE_ACCESS__'
+
+/**
+ * 负责解析多租户 Cookie、管理每用户 Peer 生命周期，并安全包装 `ctx.connection` 的入口方法。
+ */
+export class TenantConnectionGuard {
+  private readonly peersByUserId = new Map<string, PeerLike>()
+  private readonly indexUserStorage = new AsyncLocalStorage<TenantUser>()
+  private lastAuthorizedUser: TenantUser | undefined
+
+  constructor(
+    private readonly store: TenantStore,
+    private readonly getConfig: () => MultiTenancyConfig,
+  ) {}
+
+  authenticateRequest(req: IncomingMessage): TenantUser | undefined {
+    const rawCookie = extractCookie(req.headers.cookie)
+    if (!rawCookie) return undefined
+    const payload = decodeSessionCookie(rawCookie, this.store.getSigningSecret())
+    if (!payload) return undefined
+    const user = this.store.getUserById(payload.uid)
+    if (!user || user.disabled) return undefined
+    if (user.tokenVersion !== payload.tv) return undefined
+    return user
+  }
+
+  principalForUser(user: TenantUser): TenantPrincipal | { readonly kind: 'owner'; readonly userId: string } {
+    const cfg = this.getConfig()
+    if (user.role === 'admin' && cfg.allowAdminViewAllSessions) {
+      return { kind: 'owner', userId: user.id }
+    }
+    return {
+      kind: 'tenant-user',
+      userId: user.id,
+      username: user.username,
+      role: user.role,
+    }
+  }
+
+  getOrCreatePeer(connection: ConnectionLike, user: TenantUser): PeerLike {
+    const existing = this.peersByUserId.get(user.id)
+    if (existing) return existing
+    const peer = connection.createPeer({
+      principal: this.principalForUser(user),
+      interactions: 'answer',
+    })
+    this.peersByUserId.set(user.id, peer)
+    return peer
+  }
+
+  /** 吊销指定用户的活跃 Peer（踢下线/改密/禁用/角色变更时调用） */
+  revokeUser(userId: string): void {
+    const peer = this.peersByUserId.get(userId)
+    if (!peer) return
+    this.peersByUserId.delete(userId)
+    void peer.dispose()
+  }
+
+  /** 释放全部 Peer（插件卸载时调用） */
+  async disposeAll(): Promise<void> {
+    const peers = [...this.peersByUserId.values()]
+    this.peersByUserId.clear()
+    await Promise.allSettled(peers.map((p) => p.dispose()))
+  }
+
+  /** 读取当前正在渲染 index.html 的用户 */
+  getCurrentIndexUser(): TenantUser | undefined {
+    return this.indexUserStorage.getStore() ?? this.lastAuthorizedUser
+  }
+
+  /**
+   * 包装 `ctx.connection`，返回 disposer 用于卸载时无痕还原。
+   */
+  installOnConnection(connection: ConnectionLike): () => void {
+    const origAuthorizeIndex = connection.authorizeIndex.bind(connection)
+    const origAdmit = connection.admit.bind(connection)
+    const origAdmitConnection = connection.admitConnection.bind(connection)
+
+    connection.authorizeIndex = (req: IncomingMessage, res: ServerResponse): boolean => {
+      const cfg = this.getConfig()
+      // 未启用或尚未初始化任何管理员时，绝不拦截原生访问，防止刚安装插件就把自己锁死
+      if (!cfg.enabled || !this.store.hasAnyAdmin()) {
+        return origAuthorizeIndex(req, res)
+      }
+
+      const user = this.authenticateRequest(req)
+      if (user) {
+        this.lastAuthorizedUser = user
+        return true
+      }
+
+      // 若显式开启兼容原生 launchToken，且 URL 带 token 参数，则回退给原逻辑
+      if (cfg.allowLaunchTokenBypass && req.url?.includes('token=')) {
+        return origAuthorizeIndex(req, res)
+      }
+
+      res.writeHead(302, {
+        location: '/login',
+        'cache-control': 'no-store',
+      })
+      res.end()
+      return false
+    }
+
+    connection.admit = (req: IncomingMessage) => {
+      const cfg = this.getConfig()
+      if (!cfg.enabled || !this.store.hasAnyAdmin()) {
+        return origAdmit(req)
+      }
+      if (!connection.isTrusted(req)) {
+        return { rejection: 403 }
+      }
+      const user = this.authenticateRequest(req)
+      if (user) {
+        return { peer: this.getOrCreatePeer(connection, user) }
+      }
+      if (cfg.allowLaunchTokenBypass) {
+        return origAdmit(req)
+      }
+      return { rejection: 401 }
+    }
+
+    connection.admitConnection = (req: IncomingMessage) => {
+      const cfg = this.getConfig()
+      if (!cfg.enabled || !this.store.hasAnyAdmin()) {
+        return origAdmitConnection(req)
+      }
+      if (!connection.isTrusted(req)) {
+        return { rejection: 403 }
+      }
+      const user = this.authenticateRequest(req)
+      if (user) {
+        const peer = this.getOrCreatePeer(connection, user)
+        return {
+          peer,
+          release: () => Promise.resolve(),
+        }
+      }
+      if (cfg.allowLaunchTokenBypass) {
+        return origAdmitConnection(req)
+      }
+      return { rejection: 401 }
+    }
+
+    return () => {
+      connection.authorizeIndex = origAuthorizeIndex
+      connection.admit = origAdmit
+      connection.admitConnection = origAdmitConnection
+    }
+  }
+
+  /**
+   * 构造 index.html 注入行：把当前登录用户的脱敏信息与权限快照写入页面全局。
+   */
+  appendIndexInjections(
+    table: Array<{ kind: string; name: string; value: unknown }>,
+    remoteAccess?: RemoteAccessLike,
+  ): void {
+    const cfg = this.getConfig()
+    if (!cfg.enabled) return
+    const user = this.getCurrentIndexUser()
+    if (!user) return
+
+    table.push({
+      kind: 'global',
+      name: TENANT_USER_GLOBAL_KEY,
+      value: toPublicUser(user),
+    })
+
+    if (remoteAccess) {
+      const principal = this.principalForUser(user)
+      table.push({
+        kind: 'global',
+        name: REMOTE_ACCESS_SNAPSHOT_KEY,
+        value: remoteAccess.snapshotFor(principal),
+      })
+    }
+  }
+}

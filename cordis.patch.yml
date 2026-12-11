@@ -1,0 +1,11 @@
+- insert:
+    - id: multi-tenancy
+      name: dsh-multi-tenancy
+      config:
+        enabled: true
+        allowLaunchTokenBypass: false
+        cookieMaxAgeDays: 7
+        allowAdminViewAllSessions: false
+        initialAdminUsername: ''
+        initialAdminPassword: ''
+        tenantWorkspaceRoot: ''
