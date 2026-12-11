@@ -30,11 +30,9 @@ export default {
   sourcemap: true,
   clean: false,
   codeSplitting: false,
-  deps: {
-    neverBundle: [...CLIENT_EXTERNALS],
-    alwaysBundle: (id: string) =>
-      CLIENT_EXTERNALS.includes(id as (typeof CLIENT_EXTERNALS)[number]) ? undefined : true,
-  },
+  external: [...CLIENT_EXTERNALS],
+  noExternal: (id: string) =>
+    !CLIENT_EXTERNALS.includes(id as (typeof CLIENT_EXTERNALS)[number]),
   define: {
     'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
     'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),

@@ -45,6 +45,15 @@ async function main() {
     assert(ALLOWED_EXTERNALS.has(dep), `disallowed @deepseek-ai require in client bundle: ${dep}`)
   }
 
+  assert(
+    /require\(\s*["']react["']\s*\)/.test(clientBundle),
+    'lib/client.js must externalize "react" via require("react"), not bundle a duplicate React copy',
+  )
+  assert(
+    !clientBundle.includes('react.production.min.js') && !clientBundle.includes('react-jsx-runtime.production'),
+    'lib/client.js must not inline react or react/jsx-runtime',
+  )
+
   console.log(`[check-client-bundle] PASS (${pkg.name}, ${clientBundle.length} bytes)`)
 }
 
