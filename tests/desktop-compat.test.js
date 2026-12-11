@@ -7,6 +7,7 @@ import {
   createDesktopAdminFetchHandler,
   DESKTOP_ADMIN_ROUTE,
 } from '../lib/api/admin-routes.js'
+import { installSessionCreateAccessGuard } from '../lib/access/policy.js'
 import { installSessionOwnershipHook } from '../lib/access/session-owner.js'
 import { TenantConnectionGuard, TENANT_TOKEN_HEADER } from '../lib/auth/connection-guard.js'
 import { createAuthHandlers, DESKTOP_AUTH_ROUTE } from '../lib/auth/routes.js'
@@ -273,5 +274,113 @@ test('desktop active user fallback enforces workspace isolation, model whitelist
         // consume
       }
     }, /今日请求次数已达配额上限/)
+  })
+})
+
+test('session.create never passes both workspaceId and cwd, and session/create guard allows new unowned sessionId', async () => {
+  await withTempStore(async (store, dir) => {
+    const admin = await store.createUser({
+      username: 'admin',
+      password: 'password123',
+      role: 'admin',
+      workspaceId: 'ws-admin',
+      workspaceDir: join(dir, 'tenants', 'admin'),
+    })
+    const alice = await store.createUser({
+      username: 'alice',
+      password: 'password123',
+      role: 'user',
+      workspaceId: 'ws-alice',
+      workspaceDir: join(dir, 'tenants', 'alice'),
+    })
+    const bob = await store.createUser({
+      username: 'bob',
+      password: 'password123',
+      role: 'user',
+      workspaceId: 'ws-bob',
+      workspaceDir: join(dir, 'tenants', 'bob'),
+    })
+    await store.bindSessionOwner('sess-bob-existing', bob.id)
+
+    // 1. session.create with workspaceId + workspaceDir on user must strip cwd and send only workspaceId
+    let receivedReq
+    const controller = {
+      ctx: {
+        invocation: {
+          peer: { principal: { kind: 'tenant-user', userId: alice.id, username: 'alice', role: 'user' } },
+        },
+      },
+      async create(req) {
+        receivedReq = req
+        return { sessionId: 'sess-alice-new' }
+      },
+      async fork() {
+        return { sessionId: 'sess-alice-fork' }
+      },
+    }
+    installSessionOwnershipHook(controller, store)
+    await controller.create({ workspaceId: 'ws-bob', cwd: '/unauthorized/dir' })
+    assert.equal(receivedReq.workspaceId, 'ws-alice')
+    assert.equal(receivedReq.cwd, undefined)
+
+    // 2. installSessionCreateAccessGuard allows new unowned sessionId, blocks foreign sessionId/workspaceId
+    const fakeRemoteAccess = {
+      decide() {
+        return { kind: 'deny', reason: '无权访问该会话（会话按用户隔离）' }
+      },
+    }
+    installSessionCreateAccessGuard(fakeRemoteAccess, store, () => resolveConfig({}))
+
+    // Alice creating a brand-new session in her own workspace -> allow
+    assert.deepEqual(
+      fakeRemoteAccess.decide({
+        principal: { kind: 'tenant-user', userId: alice.id },
+        action: 'session/create',
+        resources: [
+          { kind: 'workspace', id: 'ws-alice' },
+          { kind: 'session', id: 'sess-brand-new-uuid' },
+        ],
+      }),
+      { kind: 'allow' },
+    )
+
+    // Admin creating a brand-new session in any workspace -> allow
+    assert.deepEqual(
+      fakeRemoteAccess.decide({
+        principal: { kind: 'tenant-user', userId: admin.id },
+        action: 'session/create',
+        resources: [
+          { kind: 'workspace', id: 'ws-any-external' },
+          { kind: 'session', id: 'sess-admin-new-uuid' },
+        ],
+      }),
+      { kind: 'allow' },
+    )
+
+    // Alice attempting to reuse Bob's existing session -> deny
+    assert.equal(
+      fakeRemoteAccess.decide({
+        principal: { kind: 'tenant-user', userId: alice.id },
+        action: 'session/create',
+        resources: [
+          { kind: 'workspace', id: 'ws-alice' },
+          { kind: 'session', id: 'sess-bob-existing' },
+        ],
+      }).kind,
+      'deny',
+    )
+
+    // Alice attempting to create in Bob's workspace -> deny
+    assert.equal(
+      fakeRemoteAccess.decide({
+        principal: { kind: 'tenant-user', userId: alice.id },
+        action: 'session/create',
+        resources: [
+          { kind: 'workspace', id: 'ws-bob' },
+          { kind: 'session', id: 'sess-brand-new-uuid-2' },
+        ],
+      }).kind,
+      'deny',
+    )
   })
 })

@@ -46,3 +46,29 @@ export interface RemoteAccessPolicyLike {
  * 构建注册到 `ctx.remoteAccess.registerPolicy('tenant-user', ...)` 的多租户 RBAC 策略。
  */
 export declare function createMultiTenancyPolicy(store: TenantStore, getConfig: () => MultiTenancyConfig): RemoteAccessPolicyLike;
+export interface RemoteAccessDecideRequestLike {
+    readonly principal: {
+        readonly kind: string;
+        readonly userId?: string;
+    };
+    readonly action: string;
+    readonly resources: readonly {
+        readonly kind: string;
+        readonly id?: string;
+    }[];
+    readonly args?: Readonly<Record<string, unknown>>;
+}
+export interface RemoteAccessDeciderLike {
+    decide?(request: RemoteAccessDecideRequestLike): {
+        readonly kind: 'allow';
+    } | {
+        readonly kind: 'deny';
+        readonly reason: string;
+    };
+}
+/**
+ * 包装 `remoteAccess.decide`，解决 `session/create` 的两类合法请求被静态绑定误拒的问题：
+ * 1. 前端调用 `session/create` 时可能预先携带客户端生成的新 `sessionId`（尚未落盘归属任何用户）；
+ * 2. 管理员以 `tenant-user` 身份登录时允许在任意工作区创建会话。
+ */
+export declare function installSessionCreateAccessGuard(remoteAccess: RemoteAccessDeciderLike, store: TenantStore, getConfig: () => MultiTenancyConfig): () => void;

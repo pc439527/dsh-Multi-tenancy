@@ -240,3 +240,70 @@ export function createMultiTenancyPolicy(
     },
   }
 }
+
+export interface RemoteAccessDecideRequestLike {
+  readonly principal: { readonly kind: string; readonly userId?: string }
+  readonly action: string
+  readonly resources: readonly { readonly kind: string; readonly id?: string }[]
+  readonly args?: Readonly<Record<string, unknown>>
+}
+
+export interface RemoteAccessDeciderLike {
+  decide?(request: RemoteAccessDecideRequestLike): { readonly kind: 'allow' } | { readonly kind: 'deny'; readonly reason: string }
+}
+
+/**
+ * 包装 `remoteAccess.decide`，解决 `session/create` 的两类合法请求被静态绑定误拒的问题：
+ * 1. 前端调用 `session/create` 时可能预先携带客户端生成的新 `sessionId`（尚未落盘归属任何用户）；
+ * 2. 管理员以 `tenant-user` 身份登录时允许在任意工作区创建会话。
+ */
+export function installSessionCreateAccessGuard(
+  remoteAccess: RemoteAccessDeciderLike,
+  store: TenantStore,
+  getConfig: () => MultiTenancyConfig,
+): () => void {
+  if (typeof remoteAccess.decide !== 'function') return () => {}
+  const origDecide = remoteAccess.decide.bind(remoteAccess)
+
+  remoteAccess.decide = (request: RemoteAccessDecideRequestLike) => {
+    const baseDecision = origDecide(request)
+    if (baseDecision.kind === 'allow') return baseDecision
+    if (request.action !== 'session/create' || request.principal.kind !== 'tenant-user' || !request.principal.userId) {
+      return baseDecision
+    }
+
+    const user = store.getUserById(request.principal.userId)
+    if (!user || user.disabled) return baseDecision
+
+    const cfg = getConfig()
+    const isAdmin = user.role === 'admin'
+    const ownedWorkspaces = new Set(store.listWorkspaceIdsForUser(user.id))
+
+    for (const resource of request.resources) {
+      if (resource.kind === 'global') continue
+      if (resource.kind === 'session') {
+        const sid = resource.id
+        if (!sid) continue
+        const ownerId = store.getSessionOwner(sid)
+        if (!ownerId || ownerId === user.id || (isAdmin && cfg.allowAdminViewAllSessions)) {
+          continue
+        }
+        return baseDecision
+      }
+      if (resource.kind === 'workspace') {
+        const wid = resource.id
+        if (isAdmin || !wid || ownedWorkspaces.has(wid)) {
+          continue
+        }
+        return baseDecision
+      }
+      return baseDecision
+    }
+
+    return { kind: 'allow' }
+  }
+
+  return () => {
+    remoteAccess.decide = origDecide
+  }
+}

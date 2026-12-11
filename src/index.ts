@@ -1,7 +1,11 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { createMultiTenancyPolicy } from './access/policy.ts'
+import {
+  createMultiTenancyPolicy,
+  installSessionCreateAccessGuard,
+  type RemoteAccessDeciderLike,
+} from './access/policy.ts'
 import { installSessionOwnershipHook, type SessionControllerLike } from './access/session-owner.ts'
 import { ensureUserWorkspace, type WorkspaceRegistryLike } from './access/workspace-isolator.ts'
 import {
@@ -146,14 +150,19 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
   const adminHandler = createAdminApiHandler(adminDeps)
   const desktopAdminHandler = createDesktopAdminFetchHandler(adminDeps)
 
-  // 1. 注册 remoteAccess RBAC 策略
+  // 1. 注册 remoteAccess RBAC 策略 & session/create 新会话放行守卫
   ctx.inject(['remoteAccess'], (raCtx) => {
-    const remoteAccess = raCtx.get('remoteAccess') as RemoteAccessLike & {
-      registerPolicy(kind: string, policy: unknown): () => void
-    }
+    const remoteAccess = raCtx.get('remoteAccess') as RemoteAccessLike &
+      RemoteAccessDeciderLike & {
+        registerPolicy(kind: string, policy: unknown): () => void
+      }
     remoteAccessRef = remoteAccess
     const policy = createMultiTenancyPolicy(store, getConfig)
     raCtx.effect(() => remoteAccess.registerPolicy('tenant-user', policy), 'multi-tenancy: remoteAccess policy')
+    raCtx.effect(
+      () => installSessionCreateAccessGuard(remoteAccess, store, getConfig),
+      'multi-tenancy: session/create access guard',
+    )
   })
 
   // 2. 包装 connection 鉴权网关，并注册传输层无关的 Fetch 路由（兼容 DSH Desktop / Electron IPC）
