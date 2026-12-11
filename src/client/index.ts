@@ -3,10 +3,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import { AdminPanel } from './AdminPanel.tsx'
 import { LoginOverlay } from './LoginOverlay.tsx'
 import { SetupCard } from './SetupCard.tsx'
+import { TenantWorkbench } from './TenantWorkbench.tsx'
 import { UserBadge } from './UserBadge.tsx'
 
 export const name = 'dsh-multi-tenancy'
 export const inject = ['slots'] as const
+const WORKBENCH_PANEL_ID = 'multi-tenancy-console'
 
 interface SlotsServiceLike {
   inject(slotName: string, callback: () => () => void): () => void
@@ -37,6 +39,29 @@ export function apply(ctx: Context): void {
   try {
     const slots = (ctx as unknown as { slots?: SlotsServiceLike }).slots
     if (!slots) return
+
+    // 0. 左侧导航栏独立入口 + 主内容区全屏工作台（参照 WeKnora 知识库样式）
+    slots.inject('main', () =>
+      slots.register(
+        {
+          name: 'main',
+          key: WORKBENCH_PANEL_ID,
+        },
+        TenantWorkbench,
+      ),
+    )
+
+    slots.inject('sidebar.panellist', () =>
+      slots.register(
+        {
+          name: 'sidebar.panellist',
+          id: WORKBENCH_PANEL_ID,
+          order: 29,
+          label: () => '多租户控制台',
+        },
+        MultiTenancySectionIcon,
+      ),
+    )
 
     // 1. 侧边栏底部：当前用户标识 + 修改密码 + 退出登录
     slots.inject('sidebar.footer.action', () =>
