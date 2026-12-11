@@ -60,6 +60,32 @@ test('connection guard does not block native auth before any admin is initialize
     const admitted = fakeConn.admit({ headers: {} })
     assert.equal(admitted.peer, nativePeer)
     dispose()
+
+    // 未持有原生登录态且未带 launchToken 时，自动重定向至 /login 进入首次初始化向导
+    let redirectStatus = 0
+    let redirectLocation = ''
+    const unauthedConn = {
+      authorizeIndex: () => false,
+      admit: () => ({ rejection: 401 }),
+      admitConnection: () => ({ rejection: 401 }),
+      isTrusted: () => true,
+      createPeer: ({ principal }) => ({ id: 'peer-2', principal, dispose: async () => {} }),
+    }
+    const disposeUnauthed = guard.installOnConnection(unauthedConn)
+    const allowed = unauthedConn.authorizeIndex(
+      { url: '/', headers: {} },
+      {
+        writeHead(code, headers) {
+          redirectStatus = code
+          redirectLocation = headers.location
+        },
+        end() {},
+      },
+    )
+    assert.equal(allowed, false)
+    assert.equal(redirectStatus, 302)
+    assert.equal(redirectLocation, '/login')
+    disposeUnauthed()
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
