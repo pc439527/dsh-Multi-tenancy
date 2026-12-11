@@ -74,6 +74,9 @@ export declare function fetchCurrentUser(): Promise<ClientTenantUser | null>;
 export declare function logoutCurrentUser(): Promise<void>;
 export declare function changeMyPassword(currentPassword: string, newPassword: string): Promise<void>;
 export declare function fetchAdminOverview(): Promise<AdminOverviewPayload>;
+export declare function setMultiTenancyEnabled(enabled: boolean): Promise<{
+    enabled: boolean;
+}>;
 export declare function createTenantUser(input: {
     username: string;
     password: string;

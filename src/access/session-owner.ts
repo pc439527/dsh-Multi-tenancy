@@ -1,5 +1,5 @@
 import type { TenantStore } from '../store/tenant-store.ts'
-import type { TenantPrincipal } from '../store/types.ts'
+import type { TenantPrincipal, TenantUser } from '../store/types.ts'
 
 export interface SessionControllerLike {
   ctx?: {
@@ -15,25 +15,38 @@ export interface RemoteAccessInvalidator {
   invalidate(principal?: unknown): void
 }
 
-function extractTenantPrincipal(controller: SessionControllerLike): TenantPrincipal | undefined {
+function extractTenantPrincipal(
+  controller: SessionControllerLike,
+  getDesktopActiveUser?: () => TenantUser | undefined,
+): TenantPrincipal | undefined {
   const principal = controller.ctx?.invocation?.peer?.principal as
     | { kind?: string; userId?: string; username?: string; role?: 'admin' | 'user' }
     | undefined
-  if (!principal || typeof principal.userId !== 'string' || !principal.userId) return undefined
-  if (principal.kind === 'tenant-user') {
-    return {
-      kind: 'tenant-user',
-      userId: principal.userId,
-      username: principal.username ?? '',
-      role: principal.role ?? 'user',
+  if (principal && typeof principal.userId === 'string' && principal.userId) {
+    if (principal.kind === 'tenant-user') {
+      return {
+        kind: 'tenant-user',
+        userId: principal.userId,
+        username: principal.username ?? '',
+        role: principal.role ?? 'user',
+      }
+    }
+    if (principal.kind === 'owner') {
+      return {
+        kind: 'tenant-user',
+        userId: principal.userId,
+        username: principal.username ?? 'admin',
+        role: 'admin',
+      }
     }
   }
-  if (principal.kind === 'owner' && principal.userId) {
+  const desktopUser = getDesktopActiveUser?.()
+  if (desktopUser) {
     return {
       kind: 'tenant-user',
-      userId: principal.userId,
-      username: principal.username ?? 'admin',
-      role: 'admin',
+      userId: desktopUser.id,
+      username: desktopUser.username,
+      role: desktopUser.role,
     }
   }
   return undefined
@@ -48,12 +61,13 @@ export function installSessionOwnershipHook(
   controller: SessionControllerLike,
   store: TenantStore,
   remoteAccess?: RemoteAccessInvalidator,
+  getDesktopActiveUser?: () => TenantUser | undefined,
 ): () => void {
   const origCreate = controller.create.bind(controller)
   const origFork = controller.fork.bind(controller)
 
   controller.create = async function wrappedCreate(request: Record<string, unknown>) {
-    const principal = extractTenantPrincipal(this as SessionControllerLike)
+    const principal = extractTenantPrincipal(this as SessionControllerLike, getDesktopActiveUser)
     let effectiveRequest = request
     if (principal) {
       const user = store.getUserById(principal.userId)
@@ -75,7 +89,7 @@ export function installSessionOwnershipHook(
   }
 
   controller.fork = async function wrappedFork(request: Record<string, unknown>) {
-    const principal = extractTenantPrincipal(this as SessionControllerLike)
+    const principal = extractTenantPrincipal(this as SessionControllerLike, getDesktopActiveUser)
     const result = await origFork(request)
     if (principal && result && typeof result.sessionId === 'string' && result.sessionId) {
       await store.bindSessionOwner(result.sessionId, principal.userId)

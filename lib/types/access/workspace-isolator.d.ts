@@ -1,17 +1,14 @@
 import type { TenantStore } from '../store/tenant-store.ts';
 import type { TenantUser } from '../store/types.ts';
+export interface WorkspaceRecordLike {
+    readonly id?: string;
+    readonly workspaceId?: string;
+    setTitle?(title: string): Promise<void>;
+}
 export interface WorkspaceRegistryLike {
-    create?(input: {
-        path: string;
-        name?: string;
-    }): Promise<{
-        workspaceId?: string;
-        id?: string;
-    }>;
-    ensureWorkspace?(path: string): Promise<{
-        workspaceId?: string;
-        id?: string;
-    }>;
+    resolveByPath?(path: string): Promise<WorkspaceRecordLike | undefined>;
+    create?(path: string): Promise<WorkspaceRecordLike>;
+    ensureWorkspace?(path: string): Promise<WorkspaceRecordLike>;
 }
 /**
  * 为指定用户准备独立的隔离工作区目录 `<workspaceRoot>/<username>`，

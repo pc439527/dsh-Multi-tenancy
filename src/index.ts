@@ -34,12 +34,16 @@ function resolveDshDataRoot(ctx: LooseContext): string {
 
 export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyConfig>): Promise<void> {
   const ctx = rawCtx as unknown as LooseContext
-  const getConfig = (): MultiTenancyConfig => resolveConfig(rawConfig)
-
   const dataRoot = resolveDshDataRoot(ctx)
   const storePath = join(dataRoot, 'storages', 'multi-tenancy.json')
   const store = new TenantStore(storePath)
   await store.load()
+
+  const getConfig = (): MultiTenancyConfig => {
+    const base = resolveConfig(rawConfig)
+    const override = store.getEnabledOverride()
+    return override === undefined ? base : { ...base, enabled: override }
+  }
 
   const cfg = getConfig()
   const workspaceRoot = cfg.tenantWorkspaceRoot
@@ -188,9 +192,14 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
     })
   })
 
-  // 4. 捕获工作区注册表引用
+  // 4. 捕获工作区注册表引用，并为所有尚未绑定 workspaceId 的用户自动注册隔离工作区
   ctx.inject(['workspaceRegistry'], (wsCtx) => {
     workspaceRegistryRef = wsCtx.get('workspaceRegistry') as WorkspaceRegistryLike
+    for (const user of store.listUsers()) {
+      if (!user.workspaceId) {
+        void provisionUserWorkspace(user).then(() => remoteAccessRef?.invalidate())
+      }
+    }
   })
 
   // 5. 会话归属自动绑定 & 模型白名单过滤

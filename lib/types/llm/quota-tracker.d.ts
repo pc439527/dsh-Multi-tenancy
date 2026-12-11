@@ -30,4 +30,4 @@ export declare function checkUserQuota(store: TenantStore, user: TenantUser, now
  * 1. 请求前校验归属用户的模型白名单和日/月配额；
  * 2. 流式响应结束后记录实际 inputTokens / outputTokens 消耗。
  */
-export declare function createLlmQuotaInterceptor(store: TenantStore): (options: GenerateOptionsLike, next: () => AsyncIterable<StreamChunkLike>) => AsyncIterable<StreamChunkLike>;
+export declare function createLlmQuotaInterceptor(store: TenantStore, getDesktopActiveUser?: () => TenantUser | undefined): (options: GenerateOptionsLike, next: () => AsyncIterable<StreamChunkLike>) => AsyncIterable<StreamChunkLike>;

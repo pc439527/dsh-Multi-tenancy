@@ -1,22 +1,51 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { readJsonBody, sendJson } from '../auth/routes.ts'
+import { fetchJsonResponse, readJsonBody, sendJson } from '../auth/routes.ts'
 import type { MultiTenancyConfig } from '../config.ts'
 import type { ToolCatalogItem } from '../plugins/catalog.ts'
 import type { CreateUserInput, TenantStore, UpdateUserInput } from '../store/tenant-store.ts'
 import { toPublicUser, type TenantUser } from '../store/types.ts'
 
 export const ADMIN_API_BASE_PATH = '/plugins/dsh-multi-tenancy/api'
+export const DESKTOP_ADMIN_ROUTE = '/api/dsh-multi-tenancy/admin'
 
 export interface AdminRoutesDeps {
   store: TenantStore
   getConfig: () => MultiTenancyConfig
   authenticateRequest: (req: IncomingMessage) => TenantUser | undefined
+  authenticateFetchRequest?: (request: Request) => TenantUser | undefined
   onUserRevoked: (userId: string) => void
   onPolicyChanged: (userId?: string) => void
   onUserCreated: (user: TenantUser) => Promise<void>
   listTools: () => ToolCatalogItem[]
   listModels: () => Promise<Array<{ id: string; provider: string; model: string; label: string }>>
   listPlugins: () => Promise<Array<{ id: string; name: string; enabled: boolean }>>
+}
+
+async function buildOverviewPayload(deps: AdminRoutesDeps) {
+  const [models, plugins] = await Promise.all([
+    deps.listModels().catch(() => []),
+    deps.listPlugins().catch(() => []),
+  ])
+  const users = deps.store.listUsers().map((u) => ({
+    ...toPublicUser(u),
+    sessionCount: deps.store.listSessionIdsForUser(u.id).length,
+    usage: deps.store.getUsageSummary(u.id),
+  }))
+  const cfg = deps.getConfig()
+  return {
+    ok: true,
+    config: {
+      enabled: cfg.enabled,
+      allowLaunchTokenBypass: cfg.allowLaunchTokenBypass,
+      cookieMaxAgeDays: cfg.cookieMaxAgeDays,
+      allowAdminViewAllSessions: cfg.allowAdminViewAllSessions,
+      tenantWorkspaceRoot: cfg.tenantWorkspaceRoot,
+    },
+    users,
+    tools: deps.listTools(),
+    models,
+    plugins,
+  }
 }
 
 export function createAdminApiHandler(deps: AdminRoutesDeps) {
@@ -36,30 +65,24 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
 
     // GET /overview
     if (subPath === '/overview' && req.method === 'GET') {
-      const [models, plugins] = await Promise.all([
-        deps.listModels().catch(() => []),
-        deps.listPlugins().catch(() => []),
-      ])
-      const users = deps.store.listUsers().map((u) => ({
-        ...toPublicUser(u),
-        sessionCount: deps.store.listSessionIdsForUser(u.id).length,
-        usage: deps.store.getUsageSummary(u.id),
-      }))
-      const cfg = deps.getConfig()
-      sendJson(res, 200, {
-        ok: true,
-        config: {
-          enabled: cfg.enabled,
-          allowLaunchTokenBypass: cfg.allowLaunchTokenBypass,
-          cookieMaxAgeDays: cfg.cookieMaxAgeDays,
-          allowAdminViewAllSessions: cfg.allowAdminViewAllSessions,
-          tenantWorkspaceRoot: cfg.tenantWorkspaceRoot,
-        },
-        users,
-        tools: deps.listTools(),
-        models,
-        plugins,
-      })
+      sendJson(res, 200, await buildOverviewPayload(deps))
+      return
+    }
+
+    // POST /config (实时切换多租户启用状态)
+    if (subPath === '/config' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody<{ enabled?: boolean }>(req)
+        if (typeof body.enabled !== 'boolean') {
+          sendJson(res, 400, { ok: false, error: 'enabled 必须为布尔值' })
+          return
+        }
+        await deps.store.setEnabledOverride(body.enabled)
+        deps.onPolicyChanged()
+        sendJson(res, 200, { ok: true, enabled: body.enabled })
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '更新配置失败' })
+      }
       return
     }
 
@@ -124,5 +147,99 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
     }
 
     sendJson(res, 404, { ok: false, error: 'Not Found' })
+  }
+}
+
+/**
+ * 传输层无关的 WHATWG Fetch 管理员处理器，挂载在 `ctx.connection.fetch.register('/api/dsh-multi-tenancy/admin')`，
+ * 仅使用 GET / POST 动作分发以兼容 DSH Desktop（Electron IPC）的 `ConnectionFetchRoute` 约束。
+ */
+export function createDesktopAdminFetchHandler(deps: AdminRoutesDeps) {
+  return async (request: Request): Promise<Response> => {
+    const actor = deps.authenticateFetchRequest?.(request)
+    if (!actor) {
+      return fetchJsonResponse(401, { ok: false, error: '未登录' })
+    }
+    if (actor.role !== 'admin') {
+      return fetchJsonResponse(403, { ok: false, error: '仅管理员可访问多租户控制台' })
+    }
+
+    const url = new URL(request.url, 'http://dsh.internal')
+    if (request.method === 'GET') {
+      const action = url.searchParams.get('action') ?? 'overview'
+      if (action === 'overview') {
+        return fetchJsonResponse(200, await buildOverviewPayload(deps))
+      }
+      return fetchJsonResponse(404, { ok: false, error: 'Not Found' })
+    }
+
+    if (request.method === 'POST') {
+      let body: Record<string, unknown>
+      try {
+        const text = (await request.text()).trim()
+        body = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+      } catch {
+        return fetchJsonResponse(400, { ok: false, error: '请求体 JSON 格式错误' })
+      }
+      const action = typeof body.action === 'string' ? body.action : url.searchParams.get('action') ?? ''
+
+      if (action === 'create-user') {
+        try {
+          const input = (body.user && typeof body.user === 'object' ? body.user : body) as CreateUserInput
+          const created = await deps.store.createUser(input)
+          await deps.onUserCreated(created)
+          deps.onPolicyChanged(created.id)
+          return fetchJsonResponse(201, { ok: true, user: toPublicUser(created) })
+        } catch (error) {
+          return fetchJsonResponse(400, { ok: false, error: error instanceof Error ? error.message : '创建用户失败' })
+        }
+      }
+
+      if (action === 'update-user') {
+        const userId = typeof body.userId === 'string' ? body.userId : ''
+        if (!userId) return fetchJsonResponse(400, { ok: false, error: '缺少 userId' })
+        try {
+          const patch = (body.patch && typeof body.patch === 'object' ? body.patch : {}) as UpdateUserInput
+          const before = deps.store.getUserById(userId)
+          const updated = await deps.store.updateUser(userId, patch)
+          if (before && (before.tokenVersion !== updated.tokenVersion || before.role !== updated.role || updated.disabled)) {
+            deps.onUserRevoked(userId)
+          }
+          deps.onPolicyChanged(userId)
+          return fetchJsonResponse(200, { ok: true, user: toPublicUser(updated) })
+        } catch (error) {
+          return fetchJsonResponse(400, { ok: false, error: error instanceof Error ? error.message : '更新用户失败' })
+        }
+      }
+
+      if (action === 'revoke-user') {
+        const userId = typeof body.userId === 'string' ? body.userId : ''
+        if (!userId) return fetchJsonResponse(400, { ok: false, error: '缺少 userId' })
+        try {
+          const updated = await deps.store.revokeUserSessions(userId)
+          deps.onUserRevoked(userId)
+          return fetchJsonResponse(200, { ok: true, user: toPublicUser(updated) })
+        } catch (error) {
+          return fetchJsonResponse(400, { ok: false, error: error instanceof Error ? error.message : '强制下线失败' })
+        }
+      }
+
+      if (action === 'delete-user') {
+        const userId = typeof body.userId === 'string' ? body.userId : ''
+        if (!userId) return fetchJsonResponse(400, { ok: false, error: '缺少 userId' })
+        try {
+          await deps.store.deleteUser(userId)
+          deps.onUserRevoked(userId)
+          deps.onPolicyChanged()
+          return fetchJsonResponse(200, { ok: true })
+        } catch (error) {
+          return fetchJsonResponse(400, { ok: false, error: error instanceof Error ? error.message : '删除用户失败' })
+        }
+      }
+
+      return fetchJsonResponse(404, { ok: false, error: 'Not Found' })
+    }
+
+    return fetchJsonResponse(405, { ok: false, error: 'Method Not Allowed' })
   }
 }

@@ -31,8 +31,9 @@ export interface RemoteAccessLike {
     invalidate(principal?: unknown): void;
 }
 export declare const TENANT_USER_GLOBAL_KEY = "__DSH_TENANT_USER__";
+export declare const TENANT_TOKEN_HEADER = "x-dsh-tenant-token";
 /**
- * 负责解析多租户 Cookie、管理每用户 Peer 生命周期，并安全包装 `ctx.connection` 的入口方法。
+ * 负责解析多租户 Cookie / Desktop 令牌、管理每用户 Peer 生命周期，并安全包装 `ctx.connection` 的入口方法。
  */
 export declare class TenantConnectionGuard {
     private readonly store;
@@ -40,8 +41,13 @@ export declare class TenantConnectionGuard {
     private readonly peersByUserId;
     private readonly indexUserStorage;
     private lastAuthorizedUser;
+    private desktopSessionToken;
     constructor(store: TenantStore, getConfig: () => MultiTenancyConfig);
+    authenticateToken(rawToken: string | undefined): TenantUser | undefined;
     authenticateRequest(req: IncomingMessage): TenantUser | undefined;
+    authenticateFetchRequest(request: Request): TenantUser | undefined;
+    setDesktopSessionToken(token: string | undefined): void;
+    getDesktopActiveUser(): TenantUser | undefined;
     principalForUser(user: TenantUser): TenantPrincipal | {
         readonly kind: 'owner';
         readonly userId: string;

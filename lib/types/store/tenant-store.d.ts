@@ -38,6 +38,8 @@ export declare class TenantStore {
     load(): Promise<void>;
     get isLoaded(): boolean;
     getSigningSecret(): Buffer;
+    getEnabledOverride(): boolean | undefined;
+    setEnabledOverride(enabled: boolean): Promise<void>;
     hasAnyAdmin(): boolean;
     hasAnyUser(): boolean;
     listUsers(): TenantUser[];

@@ -25,29 +25,88 @@ export interface RemoteAccessLike {
 }
 
 export const TENANT_USER_GLOBAL_KEY = '__DSH_TENANT_USER__'
+export const TENANT_TOKEN_HEADER = 'x-dsh-tenant-token'
 const REMOTE_ACCESS_SNAPSHOT_KEY = '__DSH_REMOTE_ACCESS__'
 
 /**
- * 负责解析多租户 Cookie、管理每用户 Peer 生命周期，并安全包装 `ctx.connection` 的入口方法。
+ * 负责解析多租户 Cookie / Desktop 令牌、管理每用户 Peer 生命周期，并安全包装 `ctx.connection` 的入口方法。
  */
 export class TenantConnectionGuard {
   private readonly peersByUserId = new Map<string, PeerLike>()
   private readonly indexUserStorage = new AsyncLocalStorage<TenantUser>()
   private lastAuthorizedUser: TenantUser | undefined
+  private desktopSessionToken: string | undefined
 
   constructor(
     private readonly store: TenantStore,
     private readonly getConfig: () => MultiTenancyConfig,
   ) {}
 
-  authenticateRequest(req: IncomingMessage): TenantUser | undefined {
-    const rawCookie = extractCookie(req.headers.cookie)
-    if (!rawCookie) return undefined
-    const payload = decodeSessionCookie(rawCookie, this.store.getSigningSecret())
+  authenticateToken(rawToken: string | undefined): TenantUser | undefined {
+    if (!rawToken) return undefined
+    const payload = decodeSessionCookie(rawToken, this.store.getSigningSecret())
     if (!payload) return undefined
     const user = this.store.getUserById(payload.uid)
     if (!user || user.disabled) return undefined
     if (user.tokenVersion !== payload.tv) return undefined
+    return user
+  }
+
+  authenticateRequest(req: IncomingMessage): TenantUser | undefined {
+    const headers = req.headers as unknown
+    const cookieHeader =
+      headers instanceof Headers
+        ? (headers.get('cookie') ?? undefined)
+        : typeof (headers as Record<string, unknown> | undefined)?.cookie === 'string'
+          ? ((headers as Record<string, unknown>).cookie as string)
+          : undefined
+    const rawCookie = extractCookie(cookieHeader)
+    return this.authenticateToken(rawCookie)
+  }
+
+  authenticateFetchRequest(request: Request): TenantUser | undefined {
+    const headerToken = request.headers.get(TENANT_TOKEN_HEADER)?.trim()
+    if (headerToken) {
+      const user = this.authenticateToken(headerToken)
+      if (!user && this.desktopSessionToken === headerToken) {
+        this.desktopSessionToken = undefined
+      }
+      return user
+    }
+    const authHeader = request.headers.get('authorization')?.trim()
+    if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+      const bearer = authHeader.slice(7).trim()
+      const user = this.authenticateToken(bearer)
+      if (!user && this.desktopSessionToken === bearer) {
+        this.desktopSessionToken = undefined
+      }
+      return user
+    }
+    const cookieToken = extractCookie(request.headers.get('cookie') ?? undefined)
+    if (cookieToken) {
+      return this.authenticateToken(cookieToken)
+    }
+    if (this.desktopSessionToken) {
+      const user = this.authenticateToken(this.desktopSessionToken)
+      if (!user) {
+        this.desktopSessionToken = undefined
+      }
+      return user
+    }
+    return undefined
+  }
+
+  setDesktopSessionToken(token: string | undefined): void {
+    this.desktopSessionToken = token
+  }
+
+  getDesktopActiveUser(): TenantUser | undefined {
+    if (!this.desktopSessionToken) return undefined
+    const user = this.authenticateToken(this.desktopSessionToken)
+    if (!user) {
+      this.desktopSessionToken = undefined
+      return undefined
+    }
     return user
   }
 
@@ -77,6 +136,12 @@ export class TenantConnectionGuard {
 
   /** 吊销指定用户的活跃 Peer（踢下线/改密/禁用/角色变更时调用） */
   revokeUser(userId: string): void {
+    if (this.desktopSessionToken) {
+      const active = this.authenticateToken(this.desktopSessionToken)
+      if (!active || active.id === userId) {
+        this.desktopSessionToken = undefined
+      }
+    }
     const peer = this.peersByUserId.get(userId)
     if (!peer) return
     this.peersByUserId.delete(userId)
@@ -85,6 +150,7 @@ export class TenantConnectionGuard {
 
   /** 释放全部 Peer（插件卸载时调用） */
   async disposeAll(): Promise<void> {
+    this.desktopSessionToken = undefined
     const peers = [...this.peersByUserId.values()]
     this.peersByUserId.clear()
     await Promise.allSettled(peers.map((p) => p.dispose()))

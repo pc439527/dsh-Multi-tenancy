@@ -60,14 +60,17 @@ export function checkUserQuota(store: TenantStore, user: TenantUser, now = new D
  * 1. 请求前校验归属用户的模型白名单和日/月配额；
  * 2. 流式响应结束后记录实际 inputTokens / outputTokens 消耗。
  */
-export function createLlmQuotaInterceptor(store: TenantStore) {
+export function createLlmQuotaInterceptor(
+  store: TenantStore,
+  getDesktopActiveUser?: () => TenantUser | undefined,
+) {
   return async function* llmStreamGuard(
     options: GenerateOptionsLike,
     next: () => AsyncIterable<StreamChunkLike>,
   ): AsyncIterable<StreamChunkLike> {
     const sessionId = options.sessionId ?? options.metadata?.sessionId
     const userId = options.metadata?.userId ?? (sessionId ? store.getSessionOwner(sessionId) : undefined)
-    const user = userId ? store.getUserById(userId) : undefined
+    const user = (userId ? store.getUserById(userId) : undefined) ?? getDesktopActiveUser?.()
 
     if (user) {
       if (options.model && !isModelAllowedForUser(user, options.provider, options.model)) {

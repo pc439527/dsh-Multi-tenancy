@@ -3,9 +3,16 @@ import { join, resolve } from 'node:path'
 import type { TenantStore } from '../store/tenant-store.ts'
 import type { TenantUser } from '../store/types.ts'
 
+export interface WorkspaceRecordLike {
+  readonly id?: string
+  readonly workspaceId?: string
+  setTitle?(title: string): Promise<void>
+}
+
 export interface WorkspaceRegistryLike {
-  create?(input: { path: string; name?: string }): Promise<{ workspaceId?: string; id?: string }>
-  ensureWorkspace?(path: string): Promise<{ workspaceId?: string; id?: string }>
+  resolveByPath?(path: string): Promise<WorkspaceRecordLike | undefined>
+  create?(path: string): Promise<WorkspaceRecordLike>
+  ensureWorkspace?(path: string): Promise<WorkspaceRecordLike>
 }
 
 /**
@@ -25,10 +32,19 @@ export async function ensureUserWorkspace(
   let workspaceId = user.workspaceId
   if (!workspaceId && workspaceRegistry) {
     try {
-      const created =
+      const existing = await workspaceRegistry.resolveByPath?.(workspaceDir)
+      const record =
+        existing ??
         (await workspaceRegistry.ensureWorkspace?.(workspaceDir)) ??
-        (await workspaceRegistry.create?.({ path: workspaceDir, name: `${user.displayName} 的工作区` }))
-      workspaceId = created?.workspaceId ?? created?.id
+        (await workspaceRegistry.create?.(workspaceDir))
+      workspaceId = record?.id ?? record?.workspaceId
+      if (!existing && record?.setTitle) {
+        try {
+          await record.setTitle(`${user.displayName} (${user.username})`)
+        } catch {
+          // 忽略重名冲突，保留默认目录名
+        }
+      }
     } catch {
       // 某些无工作区注册表的精简运行模式下忽略自动注册，保留目录路径隔离
     }

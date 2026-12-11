@@ -87,6 +87,7 @@ export class TenantStore {
         this.data = {
           version: 1,
           signingSecret: parsed.signingSecret,
+          ...(typeof parsed.enabledOverride === 'boolean' ? { enabledOverride: parsed.enabledOverride } : {}),
           users: parsed.users ?? {},
           sessionOwners: parsed.sessionOwners ?? {},
           workspaceOwners: parsed.workspaceOwners ?? {},
@@ -114,6 +115,15 @@ export class TenantStore {
 
   getSigningSecret(): Buffer {
     return Buffer.from(this.data.signingSecret, 'base64url')
+  }
+
+  getEnabledOverride(): boolean | undefined {
+    return this.data.enabledOverride
+  }
+
+  async setEnabledOverride(enabled: boolean): Promise<void> {
+    this.data.enabledOverride = enabled
+    await this.persist()
   }
 
   hasAnyAdmin(): boolean {

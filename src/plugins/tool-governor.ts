@@ -69,15 +69,23 @@ export function computeDeniedToolsForUser(user: TenantUser, allToolNames: readon
  * 在全局 `ctx.tools` 上注册单调守卫（guard）：
  * 无论通过模型直接调用、子代理还是 PTC 嵌套执行，只要该会话归属用户无权使用该工具，一律强制拒绝。
  */
-export function installGlobalToolGuard(tools: ToolsServiceLike, store: TenantStore): () => void {
+export function installGlobalToolGuard(
+  tools: ToolsServiceLike,
+  store: TenantStore,
+  getDesktopActiveUser?: () => TenantUser | undefined,
+): () => void {
   if (!tools.guard) return () => {}
   return tools.guard((exec) => {
     const sessionId = exec.agent?.sessionId
-    if (!sessionId) return undefined
-    const ownerId = store.getSessionOwner(sessionId)
-    if (!ownerId) return undefined
-    const user = store.getUserById(ownerId)
-    if (!user) return '会话归属账号不存在，拒绝工具执行'
+    const ownerId = sessionId ? store.getSessionOwner(sessionId) : undefined
+    let user: TenantUser | undefined
+    if (ownerId) {
+      user = store.getUserById(ownerId)
+      if (!user) return '会话归属账号不存在，拒绝工具执行'
+    } else {
+      user = getDesktopActiveUser?.()
+    }
+    if (!user) return undefined
     const decision = isToolAllowedForUser(user, exec.name)
     return decision.allowed ? undefined : decision.reason ?? `无权调用工具 "${exec.name}"`
   })

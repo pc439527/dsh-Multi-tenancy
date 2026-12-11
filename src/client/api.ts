@@ -119,6 +119,13 @@ export async function fetchAdminOverview(): Promise<AdminOverviewPayload> {
   return jsonRequest<AdminOverviewPayload>(`${API_BASE}/overview`, { method: 'GET' })
 }
 
+export async function setMultiTenancyEnabled(enabled: boolean): Promise<{ enabled: boolean }> {
+  return jsonRequest<{ enabled: boolean }>(`${API_BASE}/config`, {
+    method: 'POST',
+    body: JSON.stringify({ enabled }),
+  })
+}
+
 export async function createTenantUser(input: {
   username: string
   password: string

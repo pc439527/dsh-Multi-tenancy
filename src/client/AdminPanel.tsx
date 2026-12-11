@@ -7,6 +7,7 @@ import {
   fetchAuthStatus,
   loginWithPassword,
   revokeTenantUser,
+  setMultiTenancyEnabled,
   updateTenantUser,
   type AdminOverviewPayload,
   type AuthStatusPayload,
@@ -312,6 +313,25 @@ export function AdminPanel() {
     }
   }
 
+  const handleToggleEnabled = async (nextEnabled: boolean) => {
+    setSubmitting(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await setMultiTenancyEnabled(nextEnabled)
+      setNotice(
+        nextEnabled
+          ? '多租户权限隔离已实时启用！子用户刷新页面后将严格按个人工作区、会话与权限隔离。'
+          : '已暂停多租户权限拦截（当前所有访问回退为原生模式）。',
+      )
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '切换启用状态失败')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   const editingUser = overview?.users.find((u) => u.id === editingUserId)
 
   return (
@@ -323,10 +343,41 @@ export function AdminPanel() {
             集中管理子用户账号、会话与工作区隔离、插件/工具授权以及统一模型 API 配额
           </p>
         </div>
-        <button type="button" className={styles.btn} onClick={() => void load()} disabled={loading}>
-          {loading ? '刷新中…' : '刷新数据'}
-        </button>
+        <div className={styles.btnRow}>
+          {overview && (
+            <button
+              type="button"
+              className={`${styles.btn} ${overview.config.enabled ? '' : styles.btnPrimary}`}
+              onClick={() => void handleToggleEnabled(!overview.config.enabled)}
+              disabled={submitting}
+            >
+              {overview.config.enabled ? '暂停隔离' : '立即启用多租户隔离'}
+            </button>
+          )}
+          <button type="button" className={styles.btn} onClick={() => void load()} disabled={loading}>
+            {loading ? '刷新中…' : '刷新数据'}
+          </button>
+        </div>
       </div>
+
+      {overview && !overview.config.enabled && (
+        <div className={styles.bannerError}>
+          <div className={styles.headerRow}>
+            <span>
+              <strong>多租户权限隔离当前处于【未启用】状态（enabled: false）</strong>：
+              子用户此时仍继承管理员完整权限，可看到全部工作区、会话和插件。请点击右侧按钮立即启用。
+            </span>
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnPrimary}`}
+              onClick={() => void handleToggleEnabled(true)}
+              disabled={submitting}
+            >
+              立即启用
+            </button>
+          </div>
+        </div>
+      )}
 
       {error && <div className={styles.bannerError}>{error}</div>}
       {notice && <div className={styles.bannerOk}>{notice}</div>}

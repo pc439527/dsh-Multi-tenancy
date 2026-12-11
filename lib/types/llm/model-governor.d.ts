@@ -49,4 +49,4 @@ export declare function filterModelCatalogForUser(catalog: ModelCatalogValue, us
  * 包装 `SessionController.modelCatalog` 与 `SessionController.selectModel`，
  * 仅向子用户展示管理员分配的模型白名单，并在切换模型时强校验。
  */
-export declare function installModelGovernanceHook(controller: ModelControllerLike, store: TenantStore): () => void;
+export declare function installModelGovernanceHook(controller: ModelControllerLike, store: TenantStore, getDesktopActiveUser?: () => TenantUser | undefined): () => void;
