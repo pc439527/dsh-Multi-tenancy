@@ -8,6 +8,8 @@ export interface PeerLike {
     dispose(): Promise<void>;
 }
 export interface ConnectionLike {
+    readonly browserPeer?: PeerLike;
+    readonly fetchRoutes?: ReadonlyMap<string, unknown>;
     authorizeIndex(req: IncomingMessage, res: ServerResponse): boolean;
     admit(req: IncomingMessage): {
         peer: PeerLike;

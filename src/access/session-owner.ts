@@ -71,11 +71,17 @@ export function installSessionOwnershipHook(
     let effectiveRequest = request
     if (principal) {
       const user = store.getUserById(principal.userId)
-      // 普通子用户强制落入专属工作区，且严格保证 workspaceId 与 cwd 互斥（session.create 不允许同时传入两者）
+      // 普通子用户强制落入其拥有的工作区（优先保留已归属该用户的 workspaceId，否则回落到默认隔离工作区）
+      // 且严格保证 workspaceId 与 cwd 互斥（session.create 不允许同时传入两者）
       if (user && user.role !== 'admin' && (user.workspaceId || user.workspaceDir)) {
-        const { workspaceId: _origWorkspaceId, cwd: _origCwd, ...rest } = request
-        effectiveRequest = user.workspaceId
-          ? { ...rest, workspaceId: user.workspaceId }
+        const { workspaceId: origWorkspaceId, cwd: _origCwd, ...rest } = request
+        const ownedWorkspaceIds = new Set(store.listWorkspaceIdsForUser(user.id))
+        const targetWorkspaceId =
+          typeof origWorkspaceId === 'string' && ownedWorkspaceIds.has(origWorkspaceId)
+            ? origWorkspaceId
+            : user.workspaceId
+        effectiveRequest = targetWorkspaceId
+          ? { ...rest, workspaceId: targetWorkspaceId }
           : { ...rest, cwd: user.workspaceDir }
       }
     }

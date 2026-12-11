@@ -1,6 +1,6 @@
 import type { MultiTenancyConfig } from '../config.ts'
 import type { TenantStore } from '../store/tenant-store.ts'
-import type { TenantPrincipal } from '../store/types.ts'
+import type { TenantPrincipal, TenantUser } from '../store/types.ts'
 
 /** 普通子用户在 global 资源上允许调用的基础只读/会话入口动作 */
 export const USER_GLOBAL_ACTIONS: readonly string[] = [
@@ -10,8 +10,15 @@ export const USER_GLOBAL_ACTIONS: readonly string[] = [
   'session/create',
   'session/control',
   'session/modelCatalog',
+  'session/initializeDefaultModel',
+  'session/canOpenWorkspacePath',
+  'session/workspacePathApplications',
   'workspace/follow',
   'workspace/list',
+  'workspace/initializeDefault',
+  'workspace/create',
+  'directoryPicker/list',
+  'directoryPicker/createDirectory',
   'commands/list',
   'agentPreset/list',
   'permissionPresets/list',
@@ -43,13 +50,22 @@ export const ADMIN_EXTRA_GLOBAL_ACTIONS: readonly string[] = [
   'account/status',
   'account/login',
   'account/logout',
+  'directoryPicker/pick',
+  'directoryPicker/list',
+  'directoryPicker/createDirectory',
   'workspace/create',
+  'workspace/delete',
+  'workspace/rename',
+  'workspace/insertBefore',
+  'workspace/insertSessionBefore',
+  'workspace/initializeDefault',
   'workspace/remove',
   'workspace/reorder',
   'session/initializeDefaultModel',
   'session/canOpenWorkspacePath',
   'session/workspaceDesktop',
   'session/openWorkspacePath',
+  'session/workspacePathApplications',
 ]
 
 /** 用户对自己拥有的单个 Session 允许调用的全部动作 */
@@ -68,11 +84,20 @@ export const OWNED_SESSION_ACTIONS: readonly string[] = [
   'session/page',
   'session/follow',
   'session/projections',
+  'session/observeProjections',
+  'session/state',
+  'session/observeState',
+  'session/events',
+  'session/observeEvent',
+  'session/wait',
   'session/selectModel',
   'session/fileReferences',
   'session/skillCatalog',
+  'session/canOpenWorkspacePath',
+  'session/workspacePathApplications',
   'session/delete',
   'workspace/follow',
+  'workspace/insertSessionBefore',
   'workspace/archiveSession',
   'workspace/unarchiveSession',
   'workspace/pinSession',
@@ -94,6 +119,9 @@ export const OWNED_WORKSPACE_ACTIONS: readonly string[] = [
   'workspace/follow',
   'workspace/list',
   'workspace/rename',
+  'workspace/delete',
+  'workspace/insertBefore',
+  'workspace/insertSessionBefore',
   'workspace/archiveSession',
   'workspace/unarchiveSession',
   'workspace/pinSession',
@@ -101,6 +129,15 @@ export const OWNED_WORKSPACE_ACTIONS: readonly string[] = [
   'workspaceFiles/list',
   'workspaceFiles/read',
   'session/create',
+  'session/list',
+  'session/control',
+  'session/follow',
+  'session/state',
+  'session/observeState',
+  'session/prompt',
+  'session/selectModel',
+  'session/skillCatalog',
+  'session/fileReferences',
 ]
 
 /** 受限系统管理前缀（普通子用户绝对禁止） */
@@ -112,6 +149,53 @@ const ADMIN_ONLY_PREFIXES = [
   'account/',
   'cordisHostRunner/',
 ]
+
+/** 标准化插件/命名空间名称用于白名单匹配（例如 `dsh-weknora` <-> `weknora`） */
+function normalizePluginToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^@[^/]+\//, '')
+    .replace(/^dsh-/, '')
+}
+
+/**
+ * 判断用户是否被授权访问指定的插件命名空间或动作（如 `weknora` 或 `weknora/query`）。
+ */
+export function isPluginAllowedForUser(user: TenantUser, namespaceOrAction: string): boolean {
+  if (user.disabled) return false
+  if (user.role === 'admin') return true
+
+  const target = namespaceOrAction.trim().toLowerCase()
+  if (!target) return false
+  if (ADMIN_ONLY_PREFIXES.some((prefix) => target.startsWith(prefix.toLowerCase()))) {
+    return false
+  }
+  const targetNs = target.includes('/') ? target.slice(0, target.indexOf('/')) : target
+  const targetNorm = normalizePluginToken(targetNs)
+
+  for (const rawEntry of user.allowedPlugins) {
+    const entry = rawEntry.trim().toLowerCase()
+    if (!entry) continue
+    if (entry === '*') return true
+    if (entry === target) return true
+    if (entry.endsWith('/*') && target.startsWith(entry.slice(0, -1))) return true
+    if (entry.endsWith('/') && target.startsWith(entry)) return true
+    const entryNorm = normalizePluginToken(entry.includes('/') ? entry.slice(0, entry.indexOf('/')) : entry)
+    if (
+      entryNorm &&
+      targetNorm &&
+      (entryNorm === targetNorm ||
+        entryNorm.startsWith(`${targetNorm}-`) ||
+        targetNorm.startsWith(`${entryNorm}-`) ||
+        entryNorm.startsWith(`${targetNorm}_`) ||
+        targetNorm.startsWith(`${entryNorm}_`))
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 export interface RemoteAccessBindingLike {
   readonly role: {
@@ -268,7 +352,7 @@ export function installSessionCreateAccessGuard(
   remoteAccess.decide = (request: RemoteAccessDecideRequestLike) => {
     const baseDecision = origDecide(request)
     if (baseDecision.kind === 'allow') return baseDecision
-    if (request.action !== 'session/create' || request.principal.kind !== 'tenant-user' || !request.principal.userId) {
+    if (request.principal.kind !== 'tenant-user' || !request.principal.userId) {
       return baseDecision
     }
 
@@ -277,6 +361,23 @@ export function installSessionCreateAccessGuard(
 
     const cfg = getConfig()
     const isAdmin = user.role === 'admin'
+    const allGlobalResources = request.resources.every((r) => r.kind === 'global')
+
+    // 1. 管理员允许执行任意 global 动作（包括第三方插件 Remote 动作与目录选择）
+    if (isAdmin && allGlobalResources) {
+      return { kind: 'allow' }
+    }
+
+    // 2. 普通子用户按 allowedPlugins 白名单放行第三方插件的 global Remote 动作
+    if (!isAdmin && allGlobalResources && isPluginAllowedForUser(user, request.action)) {
+      return { kind: 'allow' }
+    }
+
+    // 3. session/create：放行客户端预生成的未归属 sessionId 以及归属当前用户的 workspaceId
+    if (request.action !== 'session/create') {
+      return baseDecision
+    }
+
     const ownedWorkspaces = new Set(store.listWorkspaceIdsForUser(user.id))
 
     for (const resource of request.resources) {

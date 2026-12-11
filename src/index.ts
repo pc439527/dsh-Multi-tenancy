@@ -1,3 +1,4 @@
+import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -7,7 +8,14 @@ import {
   type RemoteAccessDeciderLike,
 } from './access/policy.ts'
 import { installSessionOwnershipHook, type SessionControllerLike } from './access/session-owner.ts'
-import { ensureUserWorkspace, type WorkspaceRegistryLike } from './access/workspace-isolator.ts'
+import {
+  ensureUserWorkspace,
+  installDirectoryPickerGuard,
+  installWorkspaceCreationGuard,
+  type DirectoryPickerControllerLike,
+  type WorkspaceControllerLike,
+  type WorkspaceRegistryLike,
+} from './access/workspace-isolator.ts'
 import {
   ADMIN_API_BASE_PATH,
   DESKTOP_ADMIN_ROUTE,
@@ -77,6 +85,7 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
   let toolsRef: ToolsServiceLike | undefined
   let sessionControllerRef: (SessionControllerLike & ModelControllerLike) | undefined
   let webServerRef: { protocol?: string } | undefined
+  let connectionRef: ConnectionLike | undefined
 
   const getDesktopActiveUser = () => (webServerRef ? undefined : guard.getDesktopActiveUser())
 
@@ -133,18 +142,99 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
       return rows
     },
     listPlugins: async () => {
-      const inventory = ctx.get('pluginInventory') as {
-        list?: () => Promise<{ entries?: Array<{ id?: string; name?: string; enabled?: boolean }> }>
-      } | undefined
-      if (!inventory?.list) return []
-      const snap = await inventory.list()
-      return (snap.entries ?? [])
-        .filter((e) => e.id || e.name)
-        .map((e) => ({
-          id: e.id ?? e.name ?? '',
-          name: e.name ?? e.id ?? '',
-          enabled: e.enabled !== false,
-        }))
+      const seen = new Map<string, { id: string; name: string; enabled: boolean }>()
+      const ignoredIds = new Set(['dsh-multi-tenancy', 'multi-tenancy'])
+      const addPlugin = (idRaw?: string, nameRaw?: string, enabled = true) => {
+        const id = (idRaw ?? '').trim()
+        if (!id || ignoredIds.has(id) || id.startsWith('@deepseek-ai/')) return
+        if (!seen.has(id)) {
+          seen.set(id, { id, name: (nameRaw ?? id).trim() || id, enabled })
+        }
+      }
+
+      // 1. 尝试从 DSH 内置 pluginInventory / pluginManager 服务读取
+      for (const svcName of ['pluginInventory', 'pluginManager']) {
+        const svc = ctx.get(svcName) as {
+          list?: () => Promise<unknown>
+          snapshot?: () => unknown
+        } | undefined
+        try {
+          const raw = svc?.list ? await svc.list() : svc?.snapshot?.()
+          const rows = Array.isArray(raw)
+            ? raw
+            : ((raw as { entries?: unknown[]; plugins?: unknown[]; items?: unknown[] } | undefined)?.entries ??
+              (raw as { plugins?: unknown[] } | undefined)?.plugins ??
+              (raw as { items?: unknown[] } | undefined)?.items ??
+              [])
+          for (const item of rows) {
+            if (!item || typeof item !== 'object') continue
+            const rec = item as {
+              id?: string
+              packageName?: string
+              name?: string
+              displayName?: string
+              enabled?: boolean
+              builtin?: boolean
+            }
+            if (rec.builtin) continue
+            addPlugin(rec.id ?? rec.packageName ?? rec.name, rec.displayName ?? rec.name ?? rec.id, rec.enabled !== false)
+          }
+        } catch {
+          // 忽略单个服务读取失败，继续其他发现源
+        }
+      }
+
+      // 2. 从 connection.fetchRoutes 发现第三方插件注册的 /api/<namespace>/* 路由（如 weknora）
+      if (connectionRef?.fetchRoutes) {
+        const reserved = new Set(['dsh-multi-tenancy', 'remote.mux', 'health'])
+        for (const path of connectionRef.fetchRoutes.keys()) {
+          if (!path.startsWith('/api/')) continue
+          const ns = path.slice('/api/'.length).split('/')[0] ?? ''
+          if (ns && !reserved.has(ns)) {
+            addPlugin(ns, ns, true)
+          }
+        }
+      }
+
+      // 3. 从 Cordis root.registry 扫描已加载的第三方插件名
+      try {
+        const registry = (rawCtx as unknown as { root?: { registry?: Iterable<[unknown, { name?: string }]> } }).root
+          ?.registry
+        if (registry && typeof registry[Symbol.iterator] === 'function') {
+          for (const [, runtime] of registry) {
+            const pName = runtime?.name
+            if (typeof pName === 'string' && pName.includes('dsh-') && !pName.startsWith('@deepseek-ai/')) {
+              addPlugin(pName, pName, true)
+            }
+          }
+        }
+      } catch {
+        // 忽略
+      }
+
+      // 4. 扫描 <dataRoot>/plugins 目录下的第三方插件包
+      try {
+        const pluginsDir = join(dataRoot, 'plugins')
+        const dirs = await readdir(pluginsDir, { withFileTypes: true })
+        for (const entry of dirs) {
+          if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+          let displayName = entry.name
+          try {
+            const pkg = JSON.parse(await readFile(join(pluginsDir, entry.name, 'package.json'), 'utf8')) as {
+              name?: string
+              description?: string
+            }
+            if (pkg.name) displayName = pkg.name
+          } catch {
+            // 无 package.json 时直接使用目录名
+          }
+          addPlugin(entry.name, displayName, true)
+        }
+      } catch {
+        // 目录不存在时忽略
+      }
+
+      return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name))
     },
   }
   const adminHandler = createAdminApiHandler(adminDeps)
@@ -177,6 +267,10 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
         }): () => Promise<void>
       }
     }
+    connectionRef = connection
+    connCtx.effect(() => () => {
+      if (connectionRef === connection) connectionRef = undefined
+    })
     connCtx.effect(() => guard.installOnConnection(connection), 'multi-tenancy: connection guard')
     connCtx.effect(() => () => guard.disposeAll(), 'multi-tenancy: peer pool cleanup')
 
@@ -258,6 +352,30 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
         void provisionUserWorkspace(user).then(() => remoteAccessRef?.invalidate())
       }
     }
+  })
+
+  // 4b. 目录选择与新建目录守卫（管理员全放行，普通子用户限制在个人隔离目录内）
+  ctx.inject(['directoryPickerController'], (dpCtx) => {
+    const controller = dpCtx.get('directoryPickerController') as DirectoryPickerControllerLike
+    dpCtx.effect(
+      () => installDirectoryPickerGuard(controller, store, getDesktopActiveUser),
+      'multi-tenancy: directoryPicker guard',
+    )
+  })
+
+  // 4c. 工作区创建守卫与归属自动绑定
+  ctx.inject(['workspaceController'], (wcCtx) => {
+    const controller = wcCtx.get('workspaceController') as WorkspaceControllerLike
+    wcCtx.effect(
+      () =>
+        installWorkspaceCreationGuard(
+          controller,
+          store,
+          () => remoteAccessRef?.invalidate(),
+          getDesktopActiveUser,
+        ),
+      'multi-tenancy: workspace creation guard',
+    )
   })
 
   // 5. 会话归属自动绑定 & 模型白名单过滤

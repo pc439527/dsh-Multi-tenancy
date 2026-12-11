@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isPluginAllowedForUser } from '../access/policy.ts'
 import type { MultiTenancyConfig } from '../config.ts'
 import type { TenantStore } from '../store/tenant-store.ts'
 import { toPublicUser, type TenantPrincipal, type TenantUser } from '../store/types.ts'
@@ -12,6 +13,8 @@ export interface PeerLike {
 }
 
 export interface ConnectionLike {
+  readonly browserPeer?: PeerLike
+  readonly fetchRoutes?: ReadonlyMap<string, unknown>
   authorizeIndex(req: IncomingMessage, res: ServerResponse): boolean
   admit(req: IncomingMessage): { peer: PeerLike } | { rejection: number }
   admitConnection(req: IncomingMessage): { peer: PeerLike; release: () => Promise<void> } | { rejection: number }
@@ -219,6 +222,27 @@ export class TenantConnectionGuard {
       }
       const user = this.authenticateRequest(req)
       if (user) {
+        // DSH 的 connection.fetch.register 精确路由（如 WeKnora 知识库 /api/weknora/*）
+        // 在核心层硬编码要求 peer.principal.kind === 'owner'，否则直接返回纯文本 403 "forbidden"。
+        // 对管理员以及在 allowedPlugins 白名单中已授权的子用户，放行对应插件的精确 Fetch 路由。
+        const reqUrl = (req as { url?: string }).url
+        if (reqUrl && connection.browserPeer && connection.fetchRoutes) {
+          try {
+            const pathname = new URL(reqUrl, 'http://dsh.internal').pathname
+            if (
+              pathname.startsWith('/api/') &&
+              !pathname.startsWith('/api/dsh-multi-tenancy/') &&
+              connection.fetchRoutes.has(pathname)
+            ) {
+              const pluginSegment = pathname.slice('/api/'.length).split('/')[0] ?? ''
+              if (user.role === 'admin' || (pluginSegment && isPluginAllowedForUser(user, pluginSegment))) {
+                return { peer: connection.browserPeer }
+              }
+            }
+          } catch {
+            // 忽略非法 URL，继续走默认租户 Peer
+          }
+        }
         return { peer: this.getOrCreatePeer(connection, user) }
       }
       if (cfg.allowLaunchTokenBypass) {
