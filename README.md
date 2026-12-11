@@ -10,6 +10,17 @@ DeepSeek Harness (DSH) 企业多租户权限管控插件：让单套集中部署
 - **插件与工具权限裁剪**：普通子用户默认禁用高危本地 Shell 工具（`bash`/`pwsh`/`terminal`），支持按用户配置禁用工具黑名单、通配符规则与允许插件列表。
 - **统一 API 分配与配额管控**：管理员统一配置公司级 LLM API Key（子用户完全不可见），按用户分配可用模型白名单与每日请求/每日 Token/每月 Token 配额。
 
+## 本机 DSH Desktop 调试
+
+插件已兼容 **DSH Desktop（Electron）** 与 **DSH Web** 双端：
+- **Web 模式**：使用 `webServer` 挂载 `/login`、`/plugins/dsh-multi-tenancy/auth/*`、`/plugins/dsh-multi-tenancy/api/*` 与 HttpOnly Cookie。
+- **Desktop 模式**：无 `webServer` 时自动通过 `ctx.connection.fetch.register` 挂载 `/api/dsh-multi-tenancy/auth` 与 `/api/dsh-multi-tenancy/admin`，前端自动切换传输通道并在本机支持管理员初始化、账号切换、工作区隔离、模型白名单、工具拦截与配额统计调试。
+
+本机调试步骤：
+1. 在本仓库执行 `pnpm run build` 生成 `lib/` 产物。
+2. 在 DSH Desktop 中通过本地插件目录安装/链接本仓库并重启应用。
+3. 打开 **设置 → 多租户与权限** 完成首次管理员初始化，即可创建测试子用户并通过左下角「退出 / 登录」在本机直接切换角色验证权限与配额。
+
 ## 开发与校验
 
 ```bash

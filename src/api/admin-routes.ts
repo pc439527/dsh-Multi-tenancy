@@ -183,6 +183,19 @@ export function createDesktopAdminFetchHandler(deps: AdminRoutesDeps) {
       }
       const action = typeof body.action === 'string' ? body.action : url.searchParams.get('action') ?? ''
 
+      if (action === 'set-config') {
+        try {
+          if (typeof body.enabled !== 'boolean') {
+            return fetchJsonResponse(400, { ok: false, error: 'enabled 必须为布尔值' })
+          }
+          await deps.store.setEnabledOverride(body.enabled)
+          deps.onPolicyChanged()
+          return fetchJsonResponse(200, { ok: true, enabled: body.enabled })
+        } catch (error) {
+          return fetchJsonResponse(400, { ok: false, error: error instanceof Error ? error.message : '更新配置失败' })
+        }
+      }
+
       if (action === 'create-user') {
         try {
           const input = (body.user && typeof body.user === 'object' ? body.user : body) as CreateUserInput

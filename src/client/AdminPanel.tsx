@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
+  AUTH_CHANGED_EVENT,
   bootstrapAdmin,
   createTenantUser,
   deleteTenantUser,
   fetchAdminOverview,
   fetchAuthStatus,
+  isDesktopTransport,
   loginWithPassword,
   revokeTenantUser,
   setMultiTenancyEnabled,
@@ -71,6 +73,13 @@ export function AdminPanel() {
 
   useEffect(() => {
     void load()
+    const onAuthChanged = () => {
+      void load()
+    }
+    window.addEventListener(AUTH_CHANGED_EVENT, onAuthChanged)
+    return () => {
+      window.removeEventListener(AUTH_CHANGED_EVENT, onAuthChanged)
+    }
   }, [load])
 
   const handleBootstrap = async (e: React.FormEvent) => {
@@ -102,7 +111,13 @@ export function AdminPanel() {
     setError(null)
     try {
       await loginWithPassword(initUsername.trim(), initPassword)
-      window.location.reload()
+      if (isDesktopTransport()) {
+        setInitPassword('')
+        setSubmitting(false)
+        await load()
+      } else {
+        window.location.reload()
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败')
       setSubmitting(false)

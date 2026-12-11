@@ -16,4 +16,4 @@ export declare function computeDeniedToolsForUser(user: TenantUser, allToolNames
  * 在全局 `ctx.tools` 上注册单调守卫（guard）：
  * 无论通过模型直接调用、子代理还是 PTC 嵌套执行，只要该会话归属用户无权使用该工具，一律强制拒绝。
  */
-export declare function installGlobalToolGuard(tools: ToolsServiceLike, store: TenantStore): () => void;
+export declare function installGlobalToolGuard(tools: ToolsServiceLike, store: TenantStore, getDesktopActiveUser?: () => TenantUser | undefined): () => void;

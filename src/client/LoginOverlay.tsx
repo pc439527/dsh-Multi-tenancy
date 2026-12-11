@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react'
-import { fetchAuthStatus, loginWithPassword, type AuthStatusPayload } from './api.ts'
+import {
+  AUTH_CHANGED_EVENT,
+  fetchAuthStatus,
+  isDesktopTransport,
+  loginWithPassword,
+  type AuthStatusPayload,
+} from './api.ts'
 import styles from './styles.module.css'
 
 /**
@@ -26,9 +32,12 @@ export function LoginOverlay() {
         })
     }
     check()
+    const onAuthChanged = () => check()
+    window.addEventListener(AUTH_CHANGED_EVENT, onAuthChanged)
     const timer = window.setInterval(check, 15_000)
     return () => {
       active = false
+      window.removeEventListener(AUTH_CHANGED_EVENT, onAuthChanged)
       window.clearInterval(timer)
     }
   }, [])
@@ -43,7 +52,13 @@ export function LoginOverlay() {
     setError(null)
     try {
       await loginWithPassword(username.trim(), password)
-      window.location.reload()
+      if (isDesktopTransport()) {
+        setUsername('')
+        setPassword('')
+        setSubmitting(false)
+      } else {
+        window.location.reload()
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败，请检查账号密码')
       setSubmitting(false)

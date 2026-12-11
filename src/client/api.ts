@@ -39,8 +39,61 @@ export interface AdminOverviewPayload {
   plugins: Array<{ id: string; name: string; enabled: boolean }>
 }
 
-const AUTH_BASE = '/plugins/dsh-multi-tenancy/auth'
-const API_BASE = '/plugins/dsh-multi-tenancy/api'
+export interface AuthStatusPayload {
+  enabled: boolean
+  needsBootstrap: boolean
+  authenticated: boolean
+  user: ClientTenantUser | null
+  mode?: 'web' | 'desktop'
+}
+
+const WEB_AUTH_BASE = '/plugins/dsh-multi-tenancy/auth'
+const WEB_API_BASE = '/plugins/dsh-multi-tenancy/api'
+const DESKTOP_AUTH_URL = 'api/dsh-multi-tenancy/auth'
+const DESKTOP_ADMIN_URL = 'api/dsh-multi-tenancy/admin'
+const TENANT_TOKEN_HEADER = 'x-dsh-tenant-token'
+const DESKTOP_TOKEN_STORAGE_KEY = 'dsh-multi-tenancy:desktop-token'
+
+export const AUTH_CHANGED_EVENT = 'dsh-multi-tenancy:auth-changed'
+
+type TransportMode = 'web' | 'desktop'
+
+function isNonHttpOrigin(): boolean {
+  if (typeof window === 'undefined') return false
+  const proto = window.location?.protocol
+  return proto !== 'http:' && proto !== 'https:'
+}
+
+let resolvedTransport: TransportMode | null = isNonHttpOrigin() ? 'desktop' : null
+let transportProbePromise: Promise<TransportMode> | null = null
+
+export function isDesktopTransport(): boolean {
+  return resolvedTransport === 'desktop'
+}
+
+export function notifyAuthChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT))
+  }
+}
+
+function readStoredDesktopToken(): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage.getItem(DESKTOP_TOKEN_STORAGE_KEY) : null
+  } catch {
+    return null
+  }
+}
+
+function saveStoredDesktopToken(token: string | undefined): void {
+  try {
+    if (typeof window === 'undefined') return
+    if (token) window.localStorage.setItem(DESKTOP_TOKEN_STORAGE_KEY, token)
+    else window.localStorage.removeItem(DESKTOP_TOKEN_STORAGE_KEY)
+  } catch {
+    // 忽略受限环境存储异常
+  }
+}
 
 export function readInjectedUser(): ClientTenantUser | null {
   const raw = (globalThis as Record<string, unknown>).__DSH_TENANT_USER__
@@ -50,28 +103,59 @@ export function readInjectedUser(): ClientTenantUser | null {
   return null
 }
 
-async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
+async function rawJsonRequest<T>(url: string, init?: RequestInit, includeDesktopToken = false): Promise<T> {
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  }
+  if (includeDesktopToken) {
+    const token = readStoredDesktopToken()
+    if (token) headers[TENANT_TOKEN_HEADER] = token
+  }
   const res = await fetch(url, {
     credentials: 'same-origin',
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers,
   })
-  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string } & T
+  const contentType = res.headers.get('content-type') ?? ''
+  if (!contentType.toLowerCase().includes('application/json')) {
+    throw new Error(`非 JSON 响应 (${res.status})`)
+  }
+  const data = (await res.json()) as { ok?: boolean; error?: string } & T
   if (!res.ok || data.ok === false) {
     throw new Error(data.error ?? `请求失败 (${res.status})`)
   }
   return data
 }
 
-export interface AuthStatusPayload {
-  enabled: boolean
-  needsBootstrap: boolean
-  authenticated: boolean
-  user: ClientTenantUser | null
+async function resolveTransport(): Promise<TransportMode> {
+  if (resolvedTransport) return resolvedTransport
+  if (transportProbePromise) return transportProbePromise
+  transportProbePromise = (async () => {
+    try {
+      await rawJsonRequest<AuthStatusPayload>(`${WEB_AUTH_BASE}/status`, { method: 'GET' }, false)
+      resolvedTransport = 'web'
+      return 'web'
+    } catch {
+      resolvedTransport = 'desktop'
+      return 'desktop'
+    } finally {
+      transportProbePromise = null
+    }
+  })()
+  return transportProbePromise
 }
 
 export async function fetchAuthStatus(): Promise<AuthStatusPayload> {
-  return jsonRequest<AuthStatusPayload>(`${AUTH_BASE}/status`, { method: 'GET' })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    const data = await rawJsonRequest<AuthStatusPayload>(`${DESKTOP_AUTH_URL}?action=status`, { method: 'GET' }, true)
+    if (!data.authenticated) {
+      saveStoredDesktopToken(undefined)
+    }
+    return data
+  }
+  return rawJsonRequest<AuthStatusPayload>(`${WEB_AUTH_BASE}/status`, { method: 'GET' }, false)
 }
 
 export async function bootstrapAdmin(input: {
@@ -79,24 +163,65 @@ export async function bootstrapAdmin(input: {
   password: string
   displayName?: string
 }): Promise<ClientTenantUser> {
-  const data = await jsonRequest<{ user: ClientTenantUser }>(`${AUTH_BASE}/bootstrap`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-  })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    const data = await rawJsonRequest<{ user: ClientTenantUser; token?: string }>(
+      DESKTOP_AUTH_URL,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'bootstrap', ...input }),
+      },
+      true,
+    )
+    if (data.token) saveStoredDesktopToken(data.token)
+    notifyAuthChanged()
+    return data.user
+  }
+  const data = await rawJsonRequest<{ user: ClientTenantUser }>(
+    `${WEB_AUTH_BASE}/bootstrap`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+    false,
+  )
   return data.user
 }
 
 export async function loginWithPassword(username: string, password: string): Promise<ClientTenantUser> {
-  const data = await jsonRequest<{ user: ClientTenantUser }>(`${AUTH_BASE}/login`, {
-    method: 'POST',
-    body: JSON.stringify({ username, password }),
-  })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    const data = await rawJsonRequest<{ user: ClientTenantUser; token?: string }>(
+      DESKTOP_AUTH_URL,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'login', username, password }),
+      },
+      true,
+    )
+    if (data.token) saveStoredDesktopToken(data.token)
+    notifyAuthChanged()
+    return data.user
+  }
+  const data = await rawJsonRequest<{ user: ClientTenantUser }>(
+    `${WEB_AUTH_BASE}/login`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    },
+    false,
+  )
   return data.user
 }
 
 export async function fetchCurrentUser(): Promise<ClientTenantUser | null> {
   try {
-    const data = await jsonRequest<{ user: ClientTenantUser }>(`${AUTH_BASE}/me`, { method: 'GET' })
+    const mode = await resolveTransport()
+    if (mode === 'desktop') {
+      const data = await rawJsonRequest<{ user: ClientTenantUser }>(`${DESKTOP_AUTH_URL}?action=me`, { method: 'GET' }, true)
+      return data.user
+    }
+    const data = await rawJsonRequest<{ user: ClientTenantUser }>(`${WEB_AUTH_BASE}/me`, { method: 'GET' }, false)
     return data.user
   } catch {
     return readInjectedUser()
@@ -104,26 +229,81 @@ export async function fetchCurrentUser(): Promise<ClientTenantUser | null> {
 }
 
 export async function logoutCurrentUser(): Promise<void> {
-  await fetch(`${AUTH_BASE}/logout`, { method: 'POST', credentials: 'same-origin' })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    try {
+      await rawJsonRequest(
+        DESKTOP_AUTH_URL,
+        {
+          method: 'POST',
+          body: JSON.stringify({ action: 'logout' }),
+        },
+        true,
+      )
+    } finally {
+      saveStoredDesktopToken(undefined)
+      notifyAuthChanged()
+    }
+    return
+  }
+  await fetch(`${WEB_AUTH_BASE}/logout`, { method: 'POST', credentials: 'same-origin' })
   window.location.replace('/login')
 }
 
 export async function changeMyPassword(currentPassword: string, newPassword: string): Promise<void> {
-  await jsonRequest(`${AUTH_BASE}/change-password`, {
-    method: 'POST',
-    body: JSON.stringify({ currentPassword, newPassword }),
-  })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    const data = await rawJsonRequest<{ token?: string }>(
+      DESKTOP_AUTH_URL,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'change-password', currentPassword, newPassword }),
+      },
+      true,
+    )
+    if (data.token) saveStoredDesktopToken(data.token)
+    return
+  }
+  await rawJsonRequest(
+    `${WEB_AUTH_BASE}/change-password`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    },
+    false,
+  )
 }
 
 export async function fetchAdminOverview(): Promise<AdminOverviewPayload> {
-  return jsonRequest<AdminOverviewPayload>(`${API_BASE}/overview`, { method: 'GET' })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    return rawJsonRequest<AdminOverviewPayload>(`${DESKTOP_ADMIN_URL}?action=overview`, { method: 'GET' }, true)
+  }
+  return rawJsonRequest<AdminOverviewPayload>(`${WEB_API_BASE}/overview`, { method: 'GET' }, false)
 }
 
 export async function setMultiTenancyEnabled(enabled: boolean): Promise<{ enabled: boolean }> {
-  return jsonRequest<{ enabled: boolean }>(`${API_BASE}/config`, {
-    method: 'POST',
-    body: JSON.stringify({ enabled }),
-  })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    const res = await rawJsonRequest<{ enabled: boolean }>(
+      DESKTOP_ADMIN_URL,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'set-config', enabled }),
+      },
+      true,
+    )
+    notifyAuthChanged()
+    return res
+  }
+  return rawJsonRequest<{ enabled: boolean }>(
+    `${WEB_API_BASE}/config`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    },
+    false,
+  )
 }
 
 export async function createTenantUser(input: {
@@ -138,10 +318,26 @@ export async function createTenantUser(input: {
   deniedTools: string[]
   quota: { dailyRequests: number; dailyTokens: number; monthlyTokens: number }
 }): Promise<ClientTenantUser> {
-  const data = await jsonRequest<{ user: ClientTenantUser }>(`${API_BASE}/users`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-  })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    const data = await rawJsonRequest<{ user: ClientTenantUser }>(
+      DESKTOP_ADMIN_URL,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'create-user', user: input }),
+      },
+      true,
+    )
+    return data.user
+  }
+  const data = await rawJsonRequest<{ user: ClientTenantUser }>(
+    `${WEB_API_BASE}/users`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+    false,
+  )
   return data.user
 }
 
@@ -160,17 +356,57 @@ export async function updateTenantUser(
     quota: { dailyRequests: number; dailyTokens: number; monthlyTokens: number }
   }>,
 ): Promise<ClientTenantUser> {
-  const data = await jsonRequest<{ user: ClientTenantUser }>(`${API_BASE}/users/${encodeURIComponent(userId)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(patch),
-  })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    const data = await rawJsonRequest<{ user: ClientTenantUser }>(
+      DESKTOP_ADMIN_URL,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'update-user', userId, patch }),
+      },
+      true,
+    )
+    return data.user
+  }
+  const data = await rawJsonRequest<{ user: ClientTenantUser }>(
+    `${WEB_API_BASE}/users/${encodeURIComponent(userId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+    false,
+  )
   return data.user
 }
 
 export async function revokeTenantUser(userId: string): Promise<void> {
-  await jsonRequest(`${API_BASE}/users/${encodeURIComponent(userId)}/revoke`, { method: 'POST' })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    await rawJsonRequest(
+      DESKTOP_ADMIN_URL,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'revoke-user', userId }),
+      },
+      true,
+    )
+    return
+  }
+  await rawJsonRequest(`${WEB_API_BASE}/users/${encodeURIComponent(userId)}/revoke`, { method: 'POST' }, false)
 }
 
 export async function deleteTenantUser(userId: string): Promise<void> {
-  await jsonRequest(`${API_BASE}/users/${encodeURIComponent(userId)}`, { method: 'DELETE' })
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    await rawJsonRequest(
+      DESKTOP_ADMIN_URL,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'delete-user', userId }),
+      },
+      true,
+    )
+    return
+  }
+  await rawJsonRequest(`${WEB_API_BASE}/users/${encodeURIComponent(userId)}`, { method: 'DELETE' }, false)
 }

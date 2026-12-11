@@ -56,13 +56,17 @@ export interface AdminOverviewPayload {
         enabled: boolean;
     }>;
 }
-export declare function readInjectedUser(): ClientTenantUser | null;
 export interface AuthStatusPayload {
     enabled: boolean;
     needsBootstrap: boolean;
     authenticated: boolean;
     user: ClientTenantUser | null;
+    mode?: 'web' | 'desktop';
 }
+export declare const AUTH_CHANGED_EVENT = "dsh-multi-tenancy:auth-changed";
+export declare function isDesktopTransport(): boolean;
+export declare function notifyAuthChanged(): void;
+export declare function readInjectedUser(): ClientTenantUser | null;
 export declare function fetchAuthStatus(): Promise<AuthStatusPayload>;
 export declare function bootstrapAdmin(input: {
     username: string;

@@ -4,9 +4,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createMultiTenancyPolicy } from './access/policy.ts'
 import { installSessionOwnershipHook, type SessionControllerLike } from './access/session-owner.ts'
 import { ensureUserWorkspace, type WorkspaceRegistryLike } from './access/workspace-isolator.ts'
-import { ADMIN_API_BASE_PATH, createAdminApiHandler } from './api/admin-routes.ts'
+import {
+  ADMIN_API_BASE_PATH,
+  DESKTOP_ADMIN_ROUTE,
+  createAdminApiHandler,
+  createDesktopAdminFetchHandler,
+} from './api/admin-routes.ts'
 import { TenantConnectionGuard, type ConnectionLike, type RemoteAccessLike } from './auth/connection-guard.ts'
-import { AUTH_BASE_PATH, createAuthHandlers } from './auth/routes.ts'
+import { AUTH_BASE_PATH, DESKTOP_AUTH_ROUTE, createAuthHandlers } from './auth/routes.ts'
 import { Config, resolveConfig, type MultiTenancyConfig } from './config.ts'
 import { installModelGovernanceHook, type ModelControllerLike } from './llm/model-governor.ts'
 import { createLlmQuotaInterceptor } from './llm/quota-tracker.ts'
@@ -67,6 +72,9 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
   let workspaceRegistryRef: WorkspaceRegistryLike | undefined
   let toolsRef: ToolsServiceLike | undefined
   let sessionControllerRef: (SessionControllerLike & ModelControllerLike) | undefined
+  let webServerRef: { protocol?: string } | undefined
+
+  const getDesktopActiveUser = () => (webServerRef ? undefined : guard.getDesktopActiveUser())
 
   const provisionUserWorkspace = async (user: NonNullable<ReturnType<TenantStore['getUserById']>>) => {
     try {
@@ -83,6 +91,61 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
     }
   }
 
+  const isSecure = () => webServerRef?.protocol === 'https:'
+  const authHandlers = createAuthHandlers({
+    store,
+    getConfig,
+    isSecure,
+    authenticateRequest: (req) => guard.authenticateRequest(req),
+    authenticateFetchRequest: (req) => guard.authenticateFetchRequest(req),
+    onDesktopSessionChange: (token) => guard.setDesktopSessionToken(token),
+    onUserRevoked: (userId) => guard.revokeUser(userId),
+    onUserCreated: provisionUserWorkspace,
+  })
+
+  const adminDeps = {
+    store,
+    getConfig,
+    authenticateRequest: (req: Parameters<typeof guard.authenticateRequest>[0]) => guard.authenticateRequest(req),
+    authenticateFetchRequest: (req: Request) => guard.authenticateFetchRequest(req),
+    onUserRevoked: (userId: string) => guard.revokeUser(userId),
+    onPolicyChanged: () => remoteAccessRef?.invalidate(),
+    onUserCreated: provisionUserWorkspace,
+    listTools: () => collectToolCatalog(toolsRef),
+    listModels: async () => {
+      if (!sessionControllerRef) return []
+      const catalog = await sessionControllerRef.modelCatalog()
+      const rows: Array<{ id: string; provider: string; model: string; label: string }> = []
+      for (const group of catalog.groups) {
+        for (const m of group.models) {
+          rows.push({
+            id: `${group.id}/${m.id}`,
+            provider: group.id,
+            model: m.id,
+            label: `${group.label ?? group.id} / ${m.label ?? m.id}`,
+          })
+        }
+      }
+      return rows
+    },
+    listPlugins: async () => {
+      const inventory = ctx.get('pluginInventory') as {
+        list?: () => Promise<{ entries?: Array<{ id?: string; name?: string; enabled?: boolean }> }>
+      } | undefined
+      if (!inventory?.list) return []
+      const snap = await inventory.list()
+      return (snap.entries ?? [])
+        .filter((e) => e.id || e.name)
+        .map((e) => ({
+          id: e.id ?? e.name ?? '',
+          name: e.name ?? e.id ?? '',
+          enabled: e.enabled !== false,
+        }))
+    },
+  }
+  const adminHandler = createAdminApiHandler(adminDeps)
+  const desktopAdminHandler = createDesktopAdminFetchHandler(adminDeps)
+
   // 1. 注册 remoteAccess RBAC 策略
   ctx.inject(['remoteAccess'], (raCtx) => {
     const remoteAccess = raCtx.get('remoteAccess') as RemoteAccessLike & {
@@ -93,68 +156,54 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
     raCtx.effect(() => remoteAccess.registerPolicy('tenant-user', policy), 'multi-tenancy: remoteAccess policy')
   })
 
-  // 2. 包装 connection 鉴权网关
+  // 2. 包装 connection 鉴权网关，并注册传输层无关的 Fetch 路由（兼容 DSH Desktop / Electron IPC）
   ctx.inject(['connection'], (connCtx) => {
-    const connection = connCtx.get('connection') as ConnectionLike
+    const connection = connCtx.get('connection') as ConnectionLike & {
+      fetch?: {
+        register(route: {
+          path: string
+          methods: readonly ('GET' | 'HEAD' | 'POST')[]
+          requestBody: 'buffered' | 'streaming'
+          fetch: (request: Request) => Promise<Response>
+        }): () => Promise<void>
+      }
+    }
     connCtx.effect(() => guard.installOnConnection(connection), 'multi-tenancy: connection guard')
     connCtx.effect(() => () => guard.disposeAll(), 'multi-tenancy: peer pool cleanup')
+
+    if (connection.fetch?.register) {
+      connCtx.effect(
+        () =>
+          connection.fetch!.register({
+            path: DESKTOP_AUTH_ROUTE,
+            methods: ['GET', 'POST'],
+            requestBody: 'buffered',
+            fetch: authHandlers.handleDesktopAuthFetch,
+          }),
+        'multi-tenancy: desktop auth fetch route',
+      )
+      connCtx.effect(
+        () =>
+          connection.fetch!.register({
+            path: DESKTOP_ADMIN_ROUTE,
+            methods: ['GET', 'POST'],
+            requestBody: 'buffered',
+            fetch: desktopAdminHandler,
+          }),
+        'multi-tenancy: desktop admin fetch route',
+      )
+    }
   })
 
-  // 3. 挂载登录页、认证路由与管理员 API 路由 + index 注入
+  // 3. Web 模式下挂载登录页、认证路由与管理员 API 路由 + index 注入
   ctx.inject(['webServer'], (webCtx) => {
     const webServer = webCtx.get('webServer') as {
       protocol?: string
       register(route: { kind: 'exact' | 'prefix'; path: string; handler: (req: never, res: never) => Promise<void> }): () => void
     }
-
-    const isSecure = () => webServer.protocol === 'https:'
-    const authHandlers = createAuthHandlers({
-      store,
-      getConfig,
-      isSecure,
-      authenticateRequest: (req) => guard.authenticateRequest(req),
-      onUserRevoked: (userId) => guard.revokeUser(userId),
-      onUserCreated: provisionUserWorkspace,
-    })
-
-    const adminHandler = createAdminApiHandler({
-      store,
-      getConfig,
-      authenticateRequest: (req) => guard.authenticateRequest(req),
-      onUserRevoked: (userId) => guard.revokeUser(userId),
-      onPolicyChanged: () => remoteAccessRef?.invalidate(),
-      onUserCreated: provisionUserWorkspace,
-      listTools: () => collectToolCatalog(toolsRef),
-      listModels: async () => {
-        if (!sessionControllerRef) return []
-        const catalog = await sessionControllerRef.modelCatalog()
-        const rows: Array<{ id: string; provider: string; model: string; label: string }> = []
-        for (const group of catalog.groups) {
-          for (const m of group.models) {
-            rows.push({
-              id: `${group.id}/${m.id}`,
-              provider: group.id,
-              model: m.id,
-              label: `${group.label ?? group.id} / ${m.label ?? m.id}`,
-            })
-          }
-        }
-        return rows
-      },
-      listPlugins: async () => {
-        const inventory = ctx.get('pluginInventory') as {
-          list?: () => Promise<{ entries?: Array<{ id?: string; name?: string; enabled?: boolean }> }>
-        } | undefined
-        if (!inventory?.list) return []
-        const snap = await inventory.list()
-        return (snap.entries ?? [])
-          .filter((e) => e.id || e.name)
-          .map((e) => ({
-            id: e.id ?? e.name ?? '',
-            name: e.name ?? e.id ?? '',
-            enabled: e.enabled !== false,
-          }))
-      },
+    webServerRef = webServer
+    webCtx.effect(() => () => {
+      if (webServerRef === webServer) webServerRef = undefined
     })
 
     webCtx.effect(
@@ -207,11 +256,11 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
     const controller = scCtx.get('sessionController') as SessionControllerLike & ModelControllerLike
     sessionControllerRef = controller
     scCtx.effect(
-      () => installSessionOwnershipHook(controller, store, remoteAccessRef),
+      () => installSessionOwnershipHook(controller, store, remoteAccessRef, getDesktopActiveUser),
       'multi-tenancy: session ownership hook',
     )
     scCtx.effect(
-      () => installModelGovernanceHook(controller, store),
+      () => installModelGovernanceHook(controller, store, getDesktopActiveUser),
       'multi-tenancy: model governance hook',
     )
   })
@@ -220,12 +269,15 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
   ctx.inject(['tools'], (toolCtx) => {
     const tools = toolCtx.get('tools') as ToolsServiceLike
     toolsRef = tools
-    toolCtx.effect(() => installGlobalToolGuard(tools, store), 'multi-tenancy: global tool guard')
+    toolCtx.effect(
+      () => installGlobalToolGuard(tools, store, getDesktopActiveUser),
+      'multi-tenancy: global tool guard',
+    )
   })
 
   // 7. LLM 流式推理配额与模型守卫
   ctx.inject(['llm'], (llmCtx) => {
-    const interceptor = createLlmQuotaInterceptor(store)
+    const interceptor = createLlmQuotaInterceptor(store, getDesktopActiveUser)
     llmCtx.on('llm/stream', interceptor as (...args: unknown[]) => unknown)
   })
 }

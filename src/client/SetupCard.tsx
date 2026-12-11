@@ -1,14 +1,21 @@
 import { useEffect, useState } from 'react'
-import { fetchAuthStatus, type AuthStatusPayload } from './api.ts'
+import { AUTH_CHANGED_EVENT, fetchAuthStatus, type AuthStatusPayload } from './api.ts'
 import styles from './styles.module.css'
 
 export function SetupCard() {
   const [status, setStatus] = useState<AuthStatusPayload | null>(null)
 
   useEffect(() => {
-    void fetchAuthStatus()
-      .then(setStatus)
-      .catch(() => {})
+    const refresh = () => {
+      void fetchAuthStatus()
+        .then(setStatus)
+        .catch(() => {})
+    }
+    refresh()
+    window.addEventListener(AUTH_CHANGED_EVENT, refresh)
+    return () => {
+      window.removeEventListener(AUTH_CHANGED_EVENT, refresh)
+    }
   }, [])
 
   if (!status) return null
