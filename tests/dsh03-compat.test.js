@@ -76,6 +76,32 @@ test('connection guard authorizes both /api/* and non-/api/* plugin fetch routes
     // 未授权任何插件的子用户 bob 全部保持租户 Peer
     assert.notEqual(fakeConn.admit({ url: '/dsh-service/version', headers: cookieFor(bob) }).peer, browserPeer)
 
+    // DSH 0.3 新架构：createAuthenticationProvider.authenticate(facts) 同样放行 /dsh-service/* 与 /api/weknora-visual/*
+    const provider = guard.createAuthenticationProvider(fakeConn)
+    assert.equal(
+      provider.authenticate({ url: 'https://dsh.local:13080/dsh-service/version', headers: cookieFor(admin) }),
+      browserPeer,
+    )
+    assert.equal(
+      provider.authenticate({
+        url: 'https://dsh.local:13080/api/weknora-visual/workbench?action=kbs',
+        headers: cookieFor(admin),
+      }),
+      browserPeer,
+    )
+    assert.equal(
+      provider.authenticate({ url: 'https://dsh.local:13080/dsh-service/version', headers: cookieFor(alice) }),
+      browserPeer,
+    )
+    assert.notEqual(
+      provider.authenticate({ url: 'https://dsh.local:13080/dsh-service/version', headers: cookieFor(bob) }),
+      browserPeer,
+    )
+    assert.notEqual(
+      provider.authenticate({ url: 'https://dsh.local:13080/api/dsh-multi-tenancy/admin', headers: cookieFor(admin) }),
+      browserPeer,
+    )
+
     dispose()
   } finally {
     await rm(dir, { recursive: true, force: true })

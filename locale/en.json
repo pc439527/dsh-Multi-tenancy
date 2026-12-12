@@ -1,4 +1,9 @@
 {
+  "meta": {
+    "title": "Multi-tenancy and RBAC",
+    "description": "Unified password login, user and role management, strict session and workspace isolation, plugin and tool governance, and model API quota control.",
+    "detail": "docs/DETAIL.md"
+  },
   "plugin": {
     "title": "Multi-Tenancy & RBAC",
     "description": "Unified login authentication, user & role management, session/workspace isolation, plugin/tool governance, and model API quota control"

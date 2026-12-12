@@ -12,15 +12,34 @@ export interface PeerLike {
   dispose(): Promise<void>
 }
 
+/**
+ * Connection 服务的宽松签名，同时覆盖旧版（authorizeIndex/admitConnection）与
+ * 0.2.2-rc.2+ 的新版（authentication provider / admit(ConnectionTrustRequest)）。
+ * 插件通过可选调用兼容两种形态。
+ */
 export interface ConnectionLike {
   readonly browserPeer?: PeerLike
   readonly fetchRoutes?: ReadonlyMap<string, unknown>
-  authorizeIndex(req: IncomingMessage, res: ServerResponse): boolean
-  admit(req: IncomingMessage): { peer: PeerLike } | { rejection: number }
-  admitConnection(req: IncomingMessage): { peer: PeerLike; release: () => Promise<void> } | { rejection: number }
-  isTrusted(req: IncomingMessage): boolean
+  readonly authentication?: {
+    register(provider: { authenticate(request: ConnectionTrustRequestLike): PeerLike | undefined }): () => void | Promise<void>
+  }
+  authorizeIndex?(req: IncomingMessage, res: ServerResponse): boolean
+  admit(request: IncomingMessage | ConnectionTrustRequestLike): { peer: PeerLike } | { rejection: number }
+  admitConnection?(req: IncomingMessage): { peer: PeerLike; release: () => Promise<void> } | { rejection: number }
+  isTrusted?(req: IncomingMessage): boolean
   createPeer(options: { principal: unknown; interactions?: 'answer' | 'none' }): PeerLike
 }
+
+/** 新版 Connection 准入请求：同时兼容 node:http IncomingMessage 与 Fetch Headers。 */
+export interface ConnectionTrustRequestLike {
+  readonly headers: Headers | Readonly<Record<string, string | readonly string[] | undefined>>
+  readonly method?: string
+  readonly url?: string | URL
+  readonly signal?: AbortSignal
+}
+
+/** 事件订阅函数签名（来自 ctx.on）。 */
+export type OnHandler = (event: string, listener: (...args: any[]) => unknown, prepend?: boolean) => () => void
 
 export interface RemoteAccessLike {
   snapshotFor(principal: unknown): unknown
@@ -165,12 +184,131 @@ export class TenantConnectionGuard {
   }
 
   /**
-   * 包装 `ctx.connection`，返回 disposer 用于卸载时无痕还原。
+   * 根据请求路径决定返回租户 Peer 还是 `connection.browserPeer`：
+   * DSH 的 `connection.fetch.register` 精确路由（如 WeKnora `/api/weknora-visual/*`、
+   * DSH 运维面板 `/dsh-service/*`）在核心层硬编码要求 `peer.principal.kind === 'owner'`，
+   * 否则直接返回 403 "forbidden"。对管理员以及在 `allowedPlugins` 白名单中已授权的子用户，
+   * 放行对应插件的精确 Fetch 路由。
+   */
+  resolvePeerForRequest(connection: ConnectionLike, user: TenantUser, reqUrl?: string | URL): PeerLike {
+    if (reqUrl && connection.browserPeer && connection.fetchRoutes) {
+      try {
+        const pathname =
+          reqUrl instanceof URL ? reqUrl.pathname : new URL(reqUrl, 'http://dsh.internal').pathname
+        const normalizedKey = pathname.replace(/^\/+/, '')
+        const isRegisteredFetchRoute =
+          connection.fetchRoutes.has(pathname) || connection.fetchRoutes.has(normalizedKey)
+        if (
+          isRegisteredFetchRoute &&
+          !pathname.startsWith('/api/dsh-multi-tenancy/') &&
+          pathname !== '/api/remote.mux'
+        ) {
+          const pluginSegment = pathname.startsWith('/api/')
+            ? (pathname.slice('/api/'.length).split('/')[0] ?? '')
+            : (normalizedKey.split('/')[0] ?? '')
+          if (user.role === 'admin' || (pluginSegment && isPluginAllowedForUser(user, pluginSegment))) {
+            return connection.browserPeer
+          }
+        }
+      } catch {
+        // 忽略非法 URL，继续走默认租户 Peer
+      }
+    }
+    return this.getOrCreatePeer(connection, user)
+  }
+
+  /**
+   * 从新版 connection.authentication provider 收到的请求中解析租户用户。
+   * 供 `ctx.connection.authentication.register({ authenticate })` 使用。
+   */
+  authenticateTrustRequest(request: ConnectionTrustRequestLike): TenantUser | undefined {
+    const headers = request.headers
+    const cookieHeader =
+      headers instanceof Headers
+        ? (headers.get('cookie') ?? undefined)
+        : typeof (headers as Record<string, unknown> | undefined)?.cookie === 'string'
+          ? ((headers as Record<string, unknown>).cookie as string)
+          : undefined
+    const rawCookie = extractCookie(cookieHeader)
+    return this.authenticateToken(rawCookie)
+  }
+
+  /**
+   * 构造新版 `connection.authentication` 凭证校验器（DSH 0.3+）。
+   * 返回已认证用户的租户 Peer（或对已授权插件 Fetch 路由返回 `browserPeer`）；未认证时返回 undefined。
+   */
+  createAuthenticationProvider(connection: ConnectionLike): {
+    authenticate(request: ConnectionTrustRequestLike): PeerLike | undefined
+  } {
+    return {
+      authenticate: (request) => {
+        const cfg = this.getConfig()
+        if (!cfg.enabled || !this.store.hasAnyAdmin()) return undefined
+        const user = this.authenticateTrustRequest(request)
+        if (!user) return undefined
+        return this.resolvePeerForRequest(connection, user, request.url)
+      },
+    }
+  }
+
+  /**
+   * 从新版 webserver/index-inject 提供的 Peer 中解析当前登录用户。
+   */
+  userFromPeer(peer?: PeerLike): TenantUser | undefined {
+    if (!peer) return undefined
+    const principal = peer.principal as { kind?: string; userId?: string } | undefined
+    if (principal?.kind === 'tenant-user' && typeof principal.userId === 'string') {
+      const user = this.store.getUserById(principal.userId)
+      if (user) {
+        this.lastAuthorizedUser = user
+        return user
+      }
+    }
+    return undefined
+  }
+
+  /**
+   * 在 WebServer 上安装页面准入拦截（替代旧版 authorizeIndex）：
+   * 未登录访问根路径/受保护页面时重定向到 /login 引导认证。
+   */
+  installWebAuthRedirect(on: OnHandler): () => void {
+    return on('webserver/request', async (req: IncomingMessage, res: ServerResponse, next: () => Promise<void>) => {
+      const cfg = this.getConfig()
+      if (!cfg.enabled) return next()
+      const url = req.url ?? '/'
+      if (url.startsWith('/login') || url.startsWith('/plugins/') || url.startsWith('/api/')) {
+        return next()
+      }
+      if (cfg.allowLaunchTokenBypass && url.includes('token=')) {
+        return next()
+      }
+      const pathOnly = url.split('?')[0]
+      const isPagePath = pathOnly === '/' || pathOnly === '/index.html'
+      const accept = (req.headers as Record<string, unknown> | undefined)?.accept
+      if (!isPagePath && typeof accept === 'string' && !accept.includes('text/html')) {
+        return next()
+      }
+      const user = this.authenticateRequest(req)
+      if (user) {
+        this.lastAuthorizedUser = user
+        return next()
+      }
+      res.writeHead(302, { location: '/login', 'cache-control': 'no-store' })
+      res.end()
+    })
+  }
+
+  /**
+   * 包装 `ctx.connection`（旧版形态），返回 disposer 用于卸载时无痕还原。
+   * 0.3.0 运行时改用 createAuthenticationProvider + installWebAuthRedirect，
+   * 此方法保留用于旧版兼容与其单元测试。
    */
   installOnConnection(connection: ConnectionLike): () => void {
-    const origAuthorizeIndex = connection.authorizeIndex.bind(connection)
+    const origAuthorizeIndex = connection.authorizeIndex?.bind(connection)
     const origAdmit = connection.admit.bind(connection)
-    const origAdmitConnection = connection.admitConnection.bind(connection)
+    const origAdmitConnection = connection.admitConnection?.bind(connection)
+
+    if (!origAuthorizeIndex) return () => {}
 
     connection.authorizeIndex = (req: IncomingMessage, res: ServerResponse): boolean => {
       const cfg = this.getConfig()
@@ -179,9 +317,6 @@ export class TenantConnectionGuard {
       }
 
       if (!this.store.hasAnyAdmin()) {
-        // 尚未初始化管理员时：
-        // - 携带原生 launchToken 或已通过原生 Cookie 认证的请求继续走原逻辑，避免锁死当前会话
-        // - 未认证的直接访问自动跳转 /login 引导首次初始化，避免显示原生 401 黑屏提示
         if (req.url?.includes('token=') || 'peer' in origAdmit(req)) {
           return origAuthorizeIndex(req, res)
         }
@@ -199,7 +334,6 @@ export class TenantConnectionGuard {
         return true
       }
 
-      // 若显式开启兼容原生 launchToken，且 URL 带 token 参数，则回退给原逻辑
       if (cfg.allowLaunchTokenBypass && req.url?.includes('token=')) {
         return origAuthorizeIndex(req, res)
       }
@@ -212,43 +346,18 @@ export class TenantConnectionGuard {
       return false
     }
 
-    connection.admit = (req: IncomingMessage) => {
+    connection.admit = (req: IncomingMessage | ConnectionTrustRequestLike) => {
       const cfg = this.getConfig()
       if (!cfg.enabled || !this.store.hasAnyAdmin()) {
         return origAdmit(req)
       }
-      if (!connection.isTrusted(req)) {
+      if (connection.isTrusted && !connection.isTrusted(req as IncomingMessage)) {
         return { rejection: 403 }
       }
-      const user = this.authenticateRequest(req)
+      const user = this.authenticateRequest(req as IncomingMessage)
       if (user) {
-        // DSH 的 connection.fetch.register 精确路由（如 WeKnora /api/weknora-visual/*、DSH 运维面板 /dsh-service/*）
-        // 在核心层硬编码要求 peer.principal.kind === 'owner'，否则直接返回纯文本 403 "forbidden"。
-        // 对管理员以及在 allowedPlugins 白名单中已授权的子用户，放行对应插件的精确 Fetch 路由。
-        const reqUrl = (req as { url?: string }).url
-        if (reqUrl && connection.browserPeer && connection.fetchRoutes) {
-          try {
-            const pathname = new URL(reqUrl, 'http://dsh.internal').pathname
-            const normalizedKey = pathname.replace(/^\/+/, '')
-            const isRegisteredFetchRoute =
-              connection.fetchRoutes.has(pathname) || connection.fetchRoutes.has(normalizedKey)
-            if (
-              isRegisteredFetchRoute &&
-              !pathname.startsWith('/api/dsh-multi-tenancy/') &&
-              pathname !== '/api/remote.mux'
-            ) {
-              const pluginSegment = pathname.startsWith('/api/')
-                ? (pathname.slice('/api/'.length).split('/')[0] ?? '')
-                : (normalizedKey.split('/')[0] ?? '')
-              if (user.role === 'admin' || (pluginSegment && isPluginAllowedForUser(user, pluginSegment))) {
-                return { peer: connection.browserPeer }
-              }
-            }
-          } catch {
-            // 忽略非法 URL，继续走默认租户 Peer
-          }
-        }
-        return { peer: this.getOrCreatePeer(connection, user) }
+        const reqUrl = (req as { url?: string | URL }).url
+        return { peer: this.resolvePeerForRequest(connection, user, reqUrl) }
       }
       if (cfg.allowLaunchTokenBypass) {
         return origAdmit(req)
@@ -256,45 +365,49 @@ export class TenantConnectionGuard {
       return { rejection: 401 }
     }
 
-    connection.admitConnection = (req: IncomingMessage) => {
-      const cfg = this.getConfig()
-      if (!cfg.enabled || !this.store.hasAnyAdmin()) {
-        return origAdmitConnection(req)
-      }
-      if (!connection.isTrusted(req)) {
-        return { rejection: 403 }
-      }
-      const user = this.authenticateRequest(req)
-      if (user) {
-        const peer = this.getOrCreatePeer(connection, user)
-        return {
-          peer,
-          release: () => Promise.resolve(),
+    if (origAdmitConnection) {
+      connection.admitConnection = (req: IncomingMessage) => {
+        const cfg = this.getConfig()
+        if (!cfg.enabled || !this.store.hasAnyAdmin()) {
+          return origAdmitConnection(req)
         }
+        if (connection.isTrusted && !connection.isTrusted(req)) {
+          return { rejection: 403 }
+        }
+        const user = this.authenticateRequest(req)
+        if (user) {
+          const peer = this.getOrCreatePeer(connection, user)
+          return {
+            peer,
+            release: () => Promise.resolve(),
+          }
+        }
+        if (cfg.allowLaunchTokenBypass) {
+          return origAdmitConnection(req)
+        }
+        return { rejection: 401 }
       }
-      if (cfg.allowLaunchTokenBypass) {
-        return origAdmitConnection(req)
-      }
-      return { rejection: 401 }
     }
 
     return () => {
       connection.authorizeIndex = origAuthorizeIndex
       connection.admit = origAdmit
-      connection.admitConnection = origAdmitConnection
+      if (origAdmitConnection) connection.admitConnection = origAdmitConnection
     }
   }
 
   /**
    * 构造 index.html 注入行：把当前登录用户的脱敏信息与权限快照写入页面全局。
+   * 新版通过 webserver/index-inject 的 peer 参数识别用户；旧版回退到 AsyncLocalStorage。
    */
   appendIndexInjections(
     table: Array<{ kind: string; name: string; value: unknown }>,
     remoteAccess?: RemoteAccessLike,
+    peer?: PeerLike,
   ): void {
     const cfg = this.getConfig()
     if (!cfg.enabled) return
-    const user = this.getCurrentIndexUser()
+    const user = (peer ? this.userFromPeer(peer) : undefined) ?? this.getCurrentIndexUser()
     if (!user) return
 
     table.push({

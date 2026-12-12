@@ -1,4 +1,9 @@
 {
+  "meta": {
+    "title": "多租户权限管控",
+    "description": "统一登录认证、用户与角色管理、会话/工作区严格隔离、插件工具裁剪与模型 API 配额管控。",
+    "detail": "docs/DETAIL.md"
+  },
   "plugin": {
     "title": "多租户权限管控",
     "description": "统一登录认证、用户与角色管理、会话/工作区严格隔离、插件工具裁剪与模型 API 配额管控"

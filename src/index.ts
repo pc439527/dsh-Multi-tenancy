@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import {
   createMultiTenancyPolicy,
   installSessionCreateAccessGuard,
@@ -24,7 +24,11 @@ import {
 import { TenantConnectionGuard, type ConnectionLike, type RemoteAccessLike } from './auth/connection-guard.ts'
 import { AUTH_BASE_PATH, DESKTOP_AUTH_ROUTE, createAuthHandlers } from './auth/routes.ts'
 import { Config, resolveConfig, type MultiTenancyConfig } from './config.ts'
-import { installModelGovernanceHook, type ModelControllerLike } from './llm/model-governor.ts'
+import {
+  installModelGovernanceHook,
+  type ModelCatalogValue,
+  type ModelControllerLike,
+} from './llm/model-governor.ts'
 import { createLlmQuotaInterceptor } from './llm/quota-tracker.ts'
 import {
   collectToolCatalog,
@@ -41,7 +45,7 @@ export { Config }
 
 interface LooseContext {
   get(service: string): unknown
-  on(event: string, listener: (...args: unknown[]) => unknown): () => void
+  on(event: string, listener: (...args: unknown[]) => unknown, prepend?: boolean): () => void
   inject(services: string[], callback: (ctx: LooseContext) => void): void
   effect(callback: () => (() => void | Promise<void>) | void, label?: string): () => void
   logger?: { info(...args: unknown[]): void; warn(...args: unknown[]): void; error(...args: unknown[]): void }
@@ -88,6 +92,7 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
   let workspaceRegistryRef: WorkspaceRegistryLike | undefined
   let toolsRef: ToolsServiceLike | undefined
   let sessionControllerRef: (SessionControllerLike & ModelControllerLike) | undefined
+  let modelControllerRef: { catalog(): Promise<ModelCatalogValue> } | undefined
   let webServerRef: { protocol?: string } | undefined
   let connectionRef: ConnectionLike | undefined
 
@@ -130,32 +135,52 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
     onUserCreated: provisionUserWorkspace,
     listTools: () => collectToolCatalog(toolsRef),
     listModels: async () => {
-      if (!sessionControllerRef) return []
-      const catalog = await sessionControllerRef.modelCatalog()
+      let catalog: ModelCatalogValue | undefined
+      if (modelControllerRef) {
+        try {
+          catalog = await modelControllerRef.catalog()
+        } catch {
+          catalog = undefined
+        }
+      }
+      if (!catalog && sessionControllerRef && typeof sessionControllerRef.modelCatalog === 'function') {
+        try {
+          catalog = await sessionControllerRef.modelCatalog()
+        } catch {
+          catalog = undefined
+        }
+      }
+      if (!catalog) return []
       const rows: Array<{ id: string; provider: string; model: string; label: string }> = []
       for (const group of catalog.groups) {
+        const groupLabel = group.label ?? (group as { name?: string }).name ?? group.id
         for (const m of group.models) {
+          const modelLabel = m.label ?? (m as { name?: string }).name ?? m.id
           rows.push({
             id: `${group.id}/${m.id}`,
             provider: group.id,
             model: m.id,
-            label: `${group.label ?? group.id} / ${m.label ?? m.id}`,
+            label: `${groupLabel} / ${modelLabel}`,
           })
         }
       }
       return rows
     },
-    listPlugins: () =>
-      discoverInstalledPlugins({
+    listPlugins: () => {
+      const rootSymbol = (Context as unknown as { root?: symbol }).root
+      const rootCtx = rootSymbol
+        ? ((rawCtx as unknown as Record<symbol, { registry?: Iterable<[unknown, { name?: string }]> }>)[rootSymbol])
+        : (rawCtx as unknown as { root?: { registry?: Iterable<[unknown, { name?: string }]> } }).root
+      return discoverInstalledPlugins({
         services: [
           ctx.get('pluginManager') as PluginManagerServiceLike | undefined,
           ctx.get('pluginInventory') as PluginManagerServiceLike | undefined,
         ],
         fetchRoutes: connectionRef?.fetchRoutes,
-        registry: (rawCtx as unknown as { root?: { registry?: Iterable<[unknown, { name?: string }]> } }).root
-          ?.registry,
+        registry: rootCtx?.registry,
         pluginDirs: [join(dataRoot, 'plugins'), join(dataRoot, 'local-plugins')],
-      }),
+      })
+    },
   }
   const adminHandler = createAdminApiHandler(adminDeps)
   const desktopAdminHandler = createDesktopAdminFetchHandler(adminDeps)
@@ -191,7 +216,17 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
     connCtx.effect(() => () => {
       if (connectionRef === connection) connectionRef = undefined
     })
-    connCtx.effect(() => guard.installOnConnection(connection), 'multi-tenancy: connection guard')
+    // 0.3.0+ 新架构：注册 connection.authentication 凭证校验器，
+    // 由 DSH 在 webserver/authorize 时调用，返回租户 Peer（或对已授权插件 Fetch 路由返回 browserPeer）。
+    if (connection.authentication?.register) {
+      const provider = guard.createAuthenticationProvider(connection)
+      const dispose = connection.authentication.register(provider)
+      connCtx.effect(() => () => {
+        void dispose()
+      }, 'multi-tenancy: authentication provider')
+    } else {
+      connCtx.effect(() => guard.installOnConnection(connection), 'multi-tenancy: connection guard')
+    }
     connCtx.effect(() => () => guard.disposeAll(), 'multi-tenancy: peer pool cleanup')
 
     if (connection.fetch?.register) {
@@ -222,18 +257,26 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
   ctx.inject(['webServer'], (webCtx) => {
     const webServer = webCtx.get('webServer') as {
       protocol?: string
-      register(route: { kind: 'exact' | 'prefix'; path: string; handler: (req: never, res: never) => Promise<void> }): () => void
+      register(route: {
+        kind: 'exact' | 'prefix'
+        path: string
+        handler: (req: never, res: never) => Promise<void>
+        auth?: 'anonymous' | 'required' | 'deny'
+      }): () => void
     }
     webServerRef = webServer
     webCtx.effect(() => () => {
       if (webServerRef === webServer) webServerRef = undefined
     })
 
+    // 0.2.2-rc.2+：webServer.register 默认 auth: 'required'，
+    // 登录页与未登录即可访问的认证端点必须显式声明 anonymous。
     webCtx.effect(
       () =>
         webServer.register({
           kind: 'exact',
           path: '/login',
+          auth: 'anonymous',
           handler: authHandlers.handleLoginPage as never,
         }),
       'multi-tenancy: /login route',
@@ -243,6 +286,7 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
         webServer.register({
           kind: 'prefix',
           path: AUTH_BASE_PATH,
+          auth: 'anonymous',
           handler: authHandlers.handleAuthPrefix as never,
         }),
       'multi-tenancy: auth routes',
@@ -252,14 +296,45 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
         webServer.register({
           kind: 'prefix',
           path: ADMIN_API_BASE_PATH,
+          auth: 'anonymous',
           handler: adminHandler as never,
         }),
       'multi-tenancy: admin api routes',
     )
 
-    webCtx.on('webserver/index-inject', (table) => {
+    // 未登录访问受保护页面时重定向到 /login（替代旧版 authorizeIndex）
+    webCtx.effect(() =>
+      webCtx.on(
+        'webserver/authorize',
+        (...args: unknown[]) => {
+          const request = args[0] as { headers: unknown; url?: URL | string }
+          const policy = args[1] as string
+          if (!getConfig().enabled) return undefined
+          if (policy !== 'required') return undefined
+          const url = typeof request.url === 'string' ? request.url : (request.url?.pathname ?? '/')
+          if (url.startsWith('/login') || url.startsWith('/plugins/') || url.startsWith('/api/')) return undefined
+          const pathOnly = url.split('?')[0]
+          const isPagePath = pathOnly === '/' || pathOnly === '/index.html'
+          const headers = request.headers as { accept?: string | string[] } | undefined
+          const accept = Array.isArray(headers?.accept) ? headers?.accept.join(',') : headers?.accept
+          if (!isPagePath && (!accept || !accept.includes('text/html'))) return undefined
+          const user = guard.authenticateTrustRequest({ headers: request.headers as never })
+          if (user) return undefined
+          const peer = connectionRef?.browserPeer
+          return peer ? { kind: 'allow', peer } : undefined
+        },
+        true,
+      ),
+    )
+    webCtx.effect(() => guard.installWebAuthRedirect((evt, listener) => webCtx.on(evt, listener, true) as never))
+
+    webCtx.on('webserver/index-inject', (table, peer) => {
       if (Array.isArray(table)) {
-        guard.appendIndexInjections(table as Array<{ kind: string; name: string; value: unknown }>, remoteAccessRef)
+        guard.appendIndexInjections(
+          table as Array<{ kind: string; name: string; value: unknown }>,
+          remoteAccessRef,
+          peer as never,
+        )
       }
     })
   })
@@ -310,6 +385,14 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
       () => installModelGovernanceHook(controller, store, getDesktopActiveUser),
       'multi-tenancy: model governance hook',
     )
+  })
+
+  // 5b. 0.3.0+：模型目录由 ModelController 提供（models/catalog Remote）
+  ctx.inject(['modelController'], (mcCtx) => {
+    modelControllerRef = mcCtx.get('modelController') as { catalog(): Promise<ModelCatalogValue> }
+    mcCtx.effect(() => () => {
+      if (modelControllerRef) modelControllerRef = undefined
+    })
   })
 
   // 6. 工具权限强制守卫

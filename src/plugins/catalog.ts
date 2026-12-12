@@ -185,8 +185,16 @@ export async function discoverInstalledPlugins(options: PluginDiscoveryOptions):
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
+export interface ToolDefinitionLike {
+  name: string
+  description?: string
+}
+
 export interface ToolsServiceLike {
+  /** 0.2.2-rc.1 及更早版本使用 schemas() */
   schemas?(scope?: unknown): Array<{ name: string; description?: string }>
+  /** 0.2.3-alpha.2+ 改为 getAll()（工具注册表根） */
+  getAll?(scope?: unknown): readonly ToolDefinitionLike[]
   guard?(fn: (exec: { name: string; agent?: { sessionId?: string } }) => string | undefined): () => void
   restrict?(filter: { allow?: string[]; deny?: string[] }): () => void
 }
@@ -212,13 +220,18 @@ export function classifyTool(name: string): { category: ToolCatalogItem['categor
 }
 
 export function collectToolCatalog(tools?: ToolsServiceLike): ToolCatalogItem[] {
-  if (!tools?.schemas) return []
   try {
-    return tools.schemas().map((schema) => {
-      const { category, highRisk } = classifyTool(schema.name)
+    const defs =
+      typeof tools?.getAll === 'function'
+        ? tools.getAll()
+        : typeof tools?.schemas === 'function'
+          ? tools.schemas()
+          : []
+    return defs.map((def) => {
+      const { category, highRisk } = classifyTool(def.name)
       return {
-        name: schema.name,
-        description: schema.description ?? '',
+        name: def.name,
+        description: def.description ?? '',
         category,
         highRisk,
       }

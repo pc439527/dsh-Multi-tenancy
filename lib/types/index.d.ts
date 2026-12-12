@@ -1,4 +1,4 @@
-import type { Context } from '@deepseek-ai/cordis';
+import { Context } from '@deepseek-ai/cordis';
 import { Config, type MultiTenancyConfig } from './config.ts';
 export declare const name = "multi-tenancy";
 export declare const inject: string[];

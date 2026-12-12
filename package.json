@@ -4,7 +4,8 @@
   "description": "DeepSeek Harness 多租户权限管控插件：提供独立登录页、管理员初始化、用户与角色管理、会话/工作区严格隔离、插件与工具权限裁剪、统一 API 模型白名单与配额管控。",
   "type": "module",
   "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": "^0.3.0-rc.1"
   },
   "license": "MIT",
   "repository": {
@@ -54,6 +55,7 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-settings",
