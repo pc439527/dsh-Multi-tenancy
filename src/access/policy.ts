@@ -11,6 +11,8 @@ export const USER_GLOBAL_ACTIONS: readonly string[] = [
   'session/control',
   'session/modelCatalog',
   'session/initializeDefaultModel',
+  'models/catalog',
+  'models/initializeDefaultModel',
   'session/canOpenWorkspacePath',
   'session/workspacePathApplications',
   'workspace/follow',
@@ -38,10 +40,19 @@ export const ADMIN_EXTRA_GLOBAL_ACTIONS: readonly string[] = [
   'credentials/delete',
   'credentials/status',
   'pluginManager/list',
+  'pluginManager/listBundles',
+  'pluginManager/listPlugins',
+  'pluginManager/readBundleDetail',
   'pluginManager/install',
+  'pluginManager/installBundle',
   'pluginManager/uninstall',
+  'pluginManager/uninstallBundle',
   'pluginManager/enable',
   'pluginManager/disable',
+  'pluginManager/enableBundle',
+  'pluginManager/disableBundle',
+  'pluginManager/setPluginEnabled',
+  'pluginManager/updatePluginConfig',
   'pluginManager/listVersionExemptions',
   'pluginManager/setVersionExemption',
   'pluginInventory/list',
@@ -62,6 +73,8 @@ export const ADMIN_EXTRA_GLOBAL_ACTIONS: readonly string[] = [
   'workspace/remove',
   'workspace/reorder',
   'session/initializeDefaultModel',
+  'models/catalog',
+  'models/initializeDefaultModel',
   'session/canOpenWorkspacePath',
   'session/workspaceDesktop',
   'session/openWorkspacePath',
@@ -150,7 +163,18 @@ const ADMIN_ONLY_PREFIXES = [
   'cordisHostRunner/',
 ]
 
-/** 标准化插件/命名空间名称用于白名单匹配（例如 `dsh-weknora` <-> `weknora`） */
+/** 标准化插件/命名空间名称用于白名单匹配（例如 `@local/dsh-weknora-visual` <-> `weknora-visual`） */
+function extractPluginNamespace(raw: string): string {
+  if (raw.startsWith('@')) {
+    const firstSlash = raw.indexOf('/')
+    if (firstSlash === -1) return raw
+    const secondSlash = raw.indexOf('/', firstSlash + 1)
+    return secondSlash === -1 ? raw : raw.slice(0, secondSlash)
+  }
+  const slash = raw.indexOf('/')
+  return slash === -1 ? raw : raw.slice(0, slash)
+}
+
 function normalizePluginToken(raw: string): string {
   return raw
     .trim()
@@ -160,7 +184,7 @@ function normalizePluginToken(raw: string): string {
 }
 
 /**
- * 判断用户是否被授权访问指定的插件命名空间或动作（如 `weknora` 或 `weknora/query`）。
+ * 判断用户是否被授权访问指定的插件命名空间或动作（如 `weknora`、`@local/dsh-weknora-visual` 或 `weknora/query`）。
  */
 export function isPluginAllowedForUser(user: TenantUser, namespaceOrAction: string): boolean {
   if (user.disabled) return false
@@ -171,7 +195,7 @@ export function isPluginAllowedForUser(user: TenantUser, namespaceOrAction: stri
   if (ADMIN_ONLY_PREFIXES.some((prefix) => target.startsWith(prefix.toLowerCase()))) {
     return false
   }
-  const targetNs = target.includes('/') ? target.slice(0, target.indexOf('/')) : target
+  const targetNs = extractPluginNamespace(target)
   const targetNorm = normalizePluginToken(targetNs)
 
   for (const rawEntry of user.allowedPlugins) {
@@ -181,7 +205,7 @@ export function isPluginAllowedForUser(user: TenantUser, namespaceOrAction: stri
     if (entry === target) return true
     if (entry.endsWith('/*') && target.startsWith(entry.slice(0, -1))) return true
     if (entry.endsWith('/') && target.startsWith(entry)) return true
-    const entryNorm = normalizePluginToken(entry.includes('/') ? entry.slice(0, entry.indexOf('/')) : entry)
+    const entryNorm = normalizePluginToken(extractPluginNamespace(entry))
     if (
       entryNorm &&
       targetNorm &&
@@ -272,7 +296,7 @@ export function createMultiTenancyPolicy(
       // 2. Session 资源权限（严格按归属隔离）
       const sessionIds =
         isAdmin && cfg.allowAdminViewAllSessions
-          ? Object.keys(store.listUsers().reduce<Record<string, true>>((acc) => acc, {}))
+          ? [...new Set(store.listUsers().flatMap((u) => store.listSessionIdsForUser(u.id)))]
           : store.listSessionIdsForUser(user.id)
 
       const sessionRole = {

@@ -10,7 +10,7 @@ export declare const OWNED_SESSION_ACTIONS: readonly string[];
 /** 用户对自己拥有的 Workspace 允许调用的动作 */
 export declare const OWNED_WORKSPACE_ACTIONS: readonly string[];
 /**
- * 判断用户是否被授权访问指定的插件命名空间或动作（如 `weknora` 或 `weknora/query`）。
+ * 判断用户是否被授权访问指定的插件命名空间或动作（如 `weknora`、`@local/dsh-weknora-visual` 或 `weknora/query`）。
  */
 export declare function isPluginAllowedForUser(user: TenantUser, namespaceOrAction: string): boolean;
 export interface RemoteAccessBindingLike {

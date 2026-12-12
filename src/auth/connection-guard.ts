@@ -222,19 +222,24 @@ export class TenantConnectionGuard {
       }
       const user = this.authenticateRequest(req)
       if (user) {
-        // DSH 的 connection.fetch.register 精确路由（如 WeKnora 知识库 /api/weknora/*）
+        // DSH 的 connection.fetch.register 精确路由（如 WeKnora /api/weknora-visual/*、DSH 运维面板 /dsh-service/*）
         // 在核心层硬编码要求 peer.principal.kind === 'owner'，否则直接返回纯文本 403 "forbidden"。
         // 对管理员以及在 allowedPlugins 白名单中已授权的子用户，放行对应插件的精确 Fetch 路由。
         const reqUrl = (req as { url?: string }).url
         if (reqUrl && connection.browserPeer && connection.fetchRoutes) {
           try {
             const pathname = new URL(reqUrl, 'http://dsh.internal').pathname
+            const normalizedKey = pathname.replace(/^\/+/, '')
+            const isRegisteredFetchRoute =
+              connection.fetchRoutes.has(pathname) || connection.fetchRoutes.has(normalizedKey)
             if (
-              pathname.startsWith('/api/') &&
+              isRegisteredFetchRoute &&
               !pathname.startsWith('/api/dsh-multi-tenancy/') &&
-              connection.fetchRoutes.has(pathname)
+              pathname !== '/api/remote.mux'
             ) {
-              const pluginSegment = pathname.slice('/api/'.length).split('/')[0] ?? ''
+              const pluginSegment = pathname.startsWith('/api/')
+                ? (pathname.slice('/api/'.length).split('/')[0] ?? '')
+                : (normalizedKey.split('/')[0] ?? '')
               if (user.role === 'admin' || (pluginSegment && isPluginAllowedForUser(user, pluginSegment))) {
                 return { peer: connection.browserPeer }
               }

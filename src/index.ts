@@ -1,4 +1,3 @@
-import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -27,7 +26,12 @@ import { AUTH_BASE_PATH, DESKTOP_AUTH_ROUTE, createAuthHandlers } from './auth/r
 import { Config, resolveConfig, type MultiTenancyConfig } from './config.ts'
 import { installModelGovernanceHook, type ModelControllerLike } from './llm/model-governor.ts'
 import { createLlmQuotaInterceptor } from './llm/quota-tracker.ts'
-import { collectToolCatalog, type ToolsServiceLike } from './plugins/catalog.ts'
+import {
+  collectToolCatalog,
+  discoverInstalledPlugins,
+  type PluginManagerServiceLike,
+  type ToolsServiceLike,
+} from './plugins/catalog.ts'
 import { installGlobalToolGuard } from './plugins/tool-governor.ts'
 import { TenantStore } from './store/tenant-store.ts'
 
@@ -141,101 +145,17 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
       }
       return rows
     },
-    listPlugins: async () => {
-      const seen = new Map<string, { id: string; name: string; enabled: boolean }>()
-      const ignoredIds = new Set(['dsh-multi-tenancy', 'multi-tenancy'])
-      const addPlugin = (idRaw?: string, nameRaw?: string, enabled = true) => {
-        const id = (idRaw ?? '').trim()
-        if (!id || ignoredIds.has(id) || id.startsWith('@deepseek-ai/')) return
-        if (!seen.has(id)) {
-          seen.set(id, { id, name: (nameRaw ?? id).trim() || id, enabled })
-        }
-      }
-
-      // 1. 尝试从 DSH 内置 pluginInventory / pluginManager 服务读取
-      for (const svcName of ['pluginInventory', 'pluginManager']) {
-        const svc = ctx.get(svcName) as {
-          list?: () => Promise<unknown>
-          snapshot?: () => unknown
-        } | undefined
-        try {
-          const raw = svc?.list ? await svc.list() : svc?.snapshot?.()
-          const rows = Array.isArray(raw)
-            ? raw
-            : ((raw as { entries?: unknown[]; plugins?: unknown[]; items?: unknown[] } | undefined)?.entries ??
-              (raw as { plugins?: unknown[] } | undefined)?.plugins ??
-              (raw as { items?: unknown[] } | undefined)?.items ??
-              [])
-          for (const item of rows) {
-            if (!item || typeof item !== 'object') continue
-            const rec = item as {
-              id?: string
-              packageName?: string
-              name?: string
-              displayName?: string
-              enabled?: boolean
-              builtin?: boolean
-            }
-            if (rec.builtin) continue
-            addPlugin(rec.id ?? rec.packageName ?? rec.name, rec.displayName ?? rec.name ?? rec.id, rec.enabled !== false)
-          }
-        } catch {
-          // 忽略单个服务读取失败，继续其他发现源
-        }
-      }
-
-      // 2. 从 connection.fetchRoutes 发现第三方插件注册的 /api/<namespace>/* 路由（如 weknora）
-      if (connectionRef?.fetchRoutes) {
-        const reserved = new Set(['dsh-multi-tenancy', 'remote.mux', 'health'])
-        for (const path of connectionRef.fetchRoutes.keys()) {
-          if (!path.startsWith('/api/')) continue
-          const ns = path.slice('/api/'.length).split('/')[0] ?? ''
-          if (ns && !reserved.has(ns)) {
-            addPlugin(ns, ns, true)
-          }
-        }
-      }
-
-      // 3. 从 Cordis root.registry 扫描已加载的第三方插件名
-      try {
-        const registry = (rawCtx as unknown as { root?: { registry?: Iterable<[unknown, { name?: string }]> } }).root
-          ?.registry
-        if (registry && typeof registry[Symbol.iterator] === 'function') {
-          for (const [, runtime] of registry) {
-            const pName = runtime?.name
-            if (typeof pName === 'string' && pName.includes('dsh-') && !pName.startsWith('@deepseek-ai/')) {
-              addPlugin(pName, pName, true)
-            }
-          }
-        }
-      } catch {
-        // 忽略
-      }
-
-      // 4. 扫描 <dataRoot>/plugins 目录下的第三方插件包
-      try {
-        const pluginsDir = join(dataRoot, 'plugins')
-        const dirs = await readdir(pluginsDir, { withFileTypes: true })
-        for (const entry of dirs) {
-          if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-          let displayName = entry.name
-          try {
-            const pkg = JSON.parse(await readFile(join(pluginsDir, entry.name, 'package.json'), 'utf8')) as {
-              name?: string
-              description?: string
-            }
-            if (pkg.name) displayName = pkg.name
-          } catch {
-            // 无 package.json 时直接使用目录名
-          }
-          addPlugin(entry.name, displayName, true)
-        }
-      } catch {
-        // 目录不存在时忽略
-      }
-
-      return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name))
-    },
+    listPlugins: () =>
+      discoverInstalledPlugins({
+        services: [
+          ctx.get('pluginManager') as PluginManagerServiceLike | undefined,
+          ctx.get('pluginInventory') as PluginManagerServiceLike | undefined,
+        ],
+        fetchRoutes: connectionRef?.fetchRoutes,
+        registry: (rawCtx as unknown as { root?: { registry?: Iterable<[unknown, { name?: string }]> } }).root
+          ?.registry,
+        pluginDirs: [join(dataRoot, 'plugins'), join(dataRoot, 'local-plugins')],
+      }),
   }
   const adminHandler = createAdminApiHandler(adminDeps)
   const desktopAdminHandler = createDesktopAdminFetchHandler(adminDeps)

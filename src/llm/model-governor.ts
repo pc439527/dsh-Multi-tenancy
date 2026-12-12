@@ -68,8 +68,8 @@ export function installModelGovernanceHook(
   store: TenantStore,
   getDesktopActiveUser?: () => TenantUser | undefined,
 ): () => void {
-  const origCatalog = controller.modelCatalog.bind(controller)
-  const origSelect = controller.selectModel.bind(controller)
+  const origCatalog = typeof controller.modelCatalog === 'function' ? controller.modelCatalog.bind(controller) : undefined
+  const origSelect = typeof controller.selectModel === 'function' ? controller.selectModel.bind(controller) : undefined
 
   const resolveUser = (self: ModelControllerLike): TenantUser | undefined => {
     const userId = self.ctx?.invocation?.peer?.principal?.userId
@@ -77,23 +77,27 @@ export function installModelGovernanceHook(
     return getDesktopActiveUser?.()
   }
 
-  controller.modelCatalog = async function wrappedCatalog() {
-    const catalog = await origCatalog()
-    const user = resolveUser(this as ModelControllerLike)
-    if (!user) return catalog
-    return filterModelCatalogForUser(catalog, user)
+  if (origCatalog) {
+    controller.modelCatalog = async function wrappedCatalog() {
+      const catalog = await origCatalog()
+      const user = resolveUser(this as ModelControllerLike)
+      if (!user) return catalog
+      return filterModelCatalogForUser(catalog, user)
+    }
   }
 
-  controller.selectModel = async function wrappedSelect(request) {
-    const user = resolveUser(this as ModelControllerLike)
-    if (user && request.model && !isModelAllowedForUser(user, request.provider, request.model)) {
-      throw new Error(`当前账号未被授权使用模型 "${request.provider ? `${request.provider}/` : ''}${request.model}"`)
+  if (origSelect) {
+    controller.selectModel = async function wrappedSelect(request) {
+      const user = resolveUser(this as ModelControllerLike)
+      if (user && request.model && !isModelAllowedForUser(user, request.provider, request.model)) {
+        throw new Error(`当前账号未被授权使用模型 "${request.provider ? `${request.provider}/` : ''}${request.model}"`)
+      }
+      return origSelect(request)
     }
-    return origSelect(request)
   }
 
   return () => {
-    controller.modelCatalog = origCatalog
-    controller.selectModel = origSelect
+    if (origCatalog) controller.modelCatalog = origCatalog
+    if (origSelect) controller.selectModel = origSelect
   }
 }
