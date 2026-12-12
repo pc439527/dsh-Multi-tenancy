@@ -25,6 +25,18 @@ export interface ClientTenantUser {
   }
 }
 
+export type LoginPageTheme = 'obsidian' | 'minimal-light' | 'auto'
+
+export interface LoginPageConfig {
+  title: string
+  subtitle: string
+  submitLabel: string
+  footerHint: string
+  logoUrl: string
+  theme: LoginPageTheme
+  customCss: string
+}
+
 export interface AdminOverviewPayload {
   config: {
     enabled: boolean
@@ -33,6 +45,7 @@ export interface AdminOverviewPayload {
     allowAdminViewAllSessions: boolean
     tenantWorkspaceRoot: string
   }
+  loginPage: LoginPageConfig
   users: ClientTenantUser[]
   tools: Array<{ name: string; description: string; category: string; highRisk: boolean }>
   models: Array<{ id: string; provider: string; model: string; label: string }>
@@ -304,6 +317,30 @@ export async function setMultiTenancyEnabled(enabled: boolean): Promise<{ enable
     },
     false,
   )
+}
+
+export async function saveLoginPageConfig(patch: Partial<LoginPageConfig>): Promise<LoginPageConfig> {
+  const mode = await resolveTransport()
+  if (mode === 'desktop') {
+    const data = await rawJsonRequest<{ loginPage: LoginPageConfig }>(
+      DESKTOP_ADMIN_URL,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'set-login-page', loginPage: patch }),
+      },
+      true,
+    )
+    return data.loginPage
+  }
+  const data = await rawJsonRequest<{ loginPage: LoginPageConfig }>(
+    `${WEB_API_BASE}/login-page`,
+    {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    },
+    false,
+  )
+  return data.loginPage
 }
 
 export async function createTenantUser(input: {

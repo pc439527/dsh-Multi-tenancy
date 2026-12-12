@@ -42,12 +42,32 @@ export interface UsageBucket {
     outputTokens: number;
     totalTokens: number;
 }
+export type LoginPageTheme = 'obsidian' | 'minimal-light' | 'auto';
+export interface LoginPageConfig {
+    /** 页面标题与登录卡主标题 */
+    title: string;
+    /** 副标题 */
+    subtitle: string;
+    /** 登录按钮文案 */
+    submitLabel: string;
+    /** 底部提示文案 */
+    footerHint: string;
+    /** 自定义 Logo 图片地址（支持 https://、http://、/ 或 data:image/...） */
+    logoUrl: string;
+    /** 预设主题 */
+    theme: LoginPageTheme;
+    /** 自定义 CSS（注入在默认样式之后） */
+    customCss: string;
+}
+export declare const DEFAULT_LOGIN_PAGE_CONFIG: LoginPageConfig;
 export interface TenantStoreData {
     version: 1;
     /** Base64url 编码的 32 字节 HMAC-SHA256 签名密钥 */
     signingSecret: string;
     /** 管理员在 Web 控制台手动切换的运行时启用状态覆盖（优先于配置文件） */
     enabledOverride?: boolean;
+    /** 自定义登录页外观与 CSS 配置 */
+    loginPage?: Partial<LoginPageConfig>;
     users: Record<string, TenantUser>;
     /** sessionId -> userId */
     sessionOwners: Record<string, string>;

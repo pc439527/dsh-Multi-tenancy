@@ -3,7 +3,10 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { hashPassword, verifyPassword } from './password.ts'
 import {
+  DEFAULT_LOGIN_PAGE_CONFIG,
   DEFAULT_USER_QUOTA,
+  type LoginPageConfig,
+  type LoginPageTheme,
   type TenantRole,
   type TenantStoreData,
   type TenantUser,
@@ -88,6 +91,7 @@ export class TenantStore {
           version: 1,
           signingSecret: parsed.signingSecret,
           ...(typeof parsed.enabledOverride === 'boolean' ? { enabledOverride: parsed.enabledOverride } : {}),
+          ...(parsed.loginPage && typeof parsed.loginPage === 'object' ? { loginPage: parsed.loginPage } : {}),
           users: parsed.users ?? {},
           sessionOwners: parsed.sessionOwners ?? {},
           workspaceOwners: parsed.workspaceOwners ?? {},
@@ -124,6 +128,77 @@ export class TenantStore {
   async setEnabledOverride(enabled: boolean): Promise<void> {
     this.data.enabledOverride = enabled
     await this.persist()
+  }
+
+  getLoginPageConfig(): LoginPageConfig {
+    const raw = this.data.loginPage
+    const theme: LoginPageTheme =
+      raw?.theme === 'obsidian' || raw?.theme === 'minimal-light' || raw?.theme === 'auto'
+        ? raw.theme
+        : DEFAULT_LOGIN_PAGE_CONFIG.theme
+    return {
+      title: typeof raw?.title === 'string' && raw.title.trim() ? raw.title.trim() : DEFAULT_LOGIN_PAGE_CONFIG.title,
+      subtitle:
+        typeof raw?.subtitle === 'string' ? raw.subtitle.trim() : DEFAULT_LOGIN_PAGE_CONFIG.subtitle,
+      submitLabel:
+        typeof raw?.submitLabel === 'string' && raw.submitLabel.trim()
+          ? raw.submitLabel.trim()
+          : DEFAULT_LOGIN_PAGE_CONFIG.submitLabel,
+      footerHint:
+        typeof raw?.footerHint === 'string' ? raw.footerHint.trim() : DEFAULT_LOGIN_PAGE_CONFIG.footerHint,
+      logoUrl: typeof raw?.logoUrl === 'string' ? raw.logoUrl.trim() : DEFAULT_LOGIN_PAGE_CONFIG.logoUrl,
+      theme,
+      customCss: typeof raw?.customCss === 'string' ? raw.customCss : DEFAULT_LOGIN_PAGE_CONFIG.customCss,
+    }
+  }
+
+  async setLoginPageConfig(patch: Partial<LoginPageConfig>): Promise<LoginPageConfig> {
+    const MAX_CSS_LEN = 64 * 1024
+    const MAX_LOGO_LEN = 256 * 1024
+    const next: Partial<LoginPageConfig> = { ...(this.data.loginPage ?? {}) }
+
+    if (patch.title !== undefined) {
+      next.title = String(patch.title).trim().slice(0, 80)
+    }
+    if (patch.subtitle !== undefined) {
+      next.subtitle = String(patch.subtitle).trim().slice(0, 160)
+    }
+    if (patch.submitLabel !== undefined) {
+      next.submitLabel = String(patch.submitLabel).trim().slice(0, 40)
+    }
+    if (patch.footerHint !== undefined) {
+      next.footerHint = String(patch.footerHint).trim().slice(0, 240)
+    }
+    if (patch.logoUrl !== undefined) {
+      const trimmed = String(patch.logoUrl).trim()
+      if (trimmed.length > MAX_LOGO_LEN) {
+        throw new Error('Logo 地址或内联数据过大（上限 256KB）')
+      }
+      if (
+        trimmed &&
+        !/^(https?:\/\/|\/|data:image\/(png|jpeg|jpg|webp|svg\+xml|gif);)/i.test(trimmed)
+      ) {
+        throw new Error('Logo 地址仅支持 http(s)://、站内路径 / 或 data:image/*')
+      }
+      next.logoUrl = trimmed
+    }
+    if (patch.theme !== undefined) {
+      if (patch.theme !== 'obsidian' && patch.theme !== 'minimal-light' && patch.theme !== 'auto') {
+        throw new Error('不支持的主题类型')
+      }
+      next.theme = patch.theme
+    }
+    if (patch.customCss !== undefined) {
+      const cssText = String(patch.customCss)
+      if (Buffer.byteLength(cssText, 'utf8') > MAX_CSS_LEN) {
+        throw new Error('自定义 CSS 过大（上限 64KB）')
+      }
+      next.customCss = cssText
+    }
+
+    this.data.loginPage = next
+    await this.persist()
+    return this.getLoginPageConfig()
   }
 
   hasAnyAdmin(): boolean {

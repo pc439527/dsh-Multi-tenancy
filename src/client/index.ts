@@ -4,7 +4,6 @@ import { AdminPanel } from './AdminPanel.tsx'
 import { LoginOverlay } from './LoginOverlay.tsx'
 import { SetupCard } from './SetupCard.tsx'
 import { TenantWorkbench } from './TenantWorkbench.tsx'
-import { UserBadge } from './UserBadge.tsx'
 
 export const name = 'dsh-multi-tenancy'
 export const inject = ['slots'] as const
@@ -63,19 +62,7 @@ export function apply(ctx: Context): void {
       ),
     )
 
-    // 1. 侧边栏底部：当前用户标识 + 修改密码 + 退出登录
-    slots.inject('sidebar.footer.action', () =>
-      slots.register(
-        {
-          name: 'sidebar.footer.action',
-          id: 'multi-tenancy-user-badge',
-          order: 100,
-        },
-        UserBadge,
-      ),
-    )
-
-    // 2. 全局浮层：已启用多租户但未登录时弹出模态登录框（兼容 Desktop 与 Web 端）
+    // 1. 全局浮层：已启用多租户但未登录时弹出模态登录框（兼容 Desktop 与 Web 端）
     slots.inject('shell.overlay', () =>
       slots.register(
         {
@@ -87,14 +74,14 @@ export function apply(ctx: Context): void {
       ),
     )
 
-    // 3. 设置页导航与主面板（组件内按 /auth/status 动态呈现初始化向导 / 管理台 / 权限提示）
+    // 2. DSH 原生设置页导航与主面板（账号信息、改密、退出、初始化向导与管理台）
     slots.inject('settings.section', () =>
       slots.register(
         {
           name: 'settings.section',
           id: 'multi-tenancy-admin',
           order: 45,
-          label: () => '多租户与权限',
+          label: () => '账号与多租户',
         },
         AdminPanel,
       ),
@@ -111,13 +98,13 @@ export function apply(ctx: Context): void {
       ),
     )
 
-    // 4. 通用设置页状态卡片，便于首次安装后在默认设置页直接发现初始化入口
+    // 3. DSH 原生「通用设置」中的当前登录账号卡片（支持所有已登录用户查看账号、修改密码与退出登录）
     slots.inject('settings.general.item', () =>
       slots.register(
         {
           name: 'settings.general.item',
           id: 'multi-tenancy-setup-card',
-          order: 90,
+          order: 15,
         },
         SetupCard,
       ),

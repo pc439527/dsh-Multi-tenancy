@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AUTH_CHANGED_EVENT, fetchAuthStatus, type AuthStatusPayload } from './api.ts'
 import styles from './styles.module.css'
+import { AccountSettingsCard } from './UserBadge.tsx'
 
 export function SetupCard() {
   const [status, setStatus] = useState<AuthStatusPayload | null>(null)
@@ -27,7 +28,7 @@ export function SetupCard() {
           <div>
             <strong>多租户权限管控（待初始化）</strong>
             <p className={styles.subtitle}>
-              尚未创建管理员账号（当前不拦截现有连接）。请前往左侧“设置 → 多租户与权限”完成管理员初始化。
+              尚未创建管理员账号（当前不拦截现有连接）。请前往「设置 → 账号与多租户」完成管理员初始化。
             </p>
           </div>
           <span className={`${styles.badge} ${styles.badgeMuted}`}>待初始化</span>
@@ -36,19 +37,18 @@ export function SetupCard() {
     )
   }
 
-  if (status.user?.role !== 'admin') return null
+  if (status.authenticated && status.user) {
+    return (
+      <AccountSettingsCard
+        user={status.user}
+        description={
+          status.user.role === 'admin'
+            ? `账号：${status.user.username} · 多租户管控${status.enabled ? '已启用' : '已暂停'}，可在左侧「多租户控制台」管理成员与登录页`
+            : `账号：${status.user.username} · 由管理员统一托管模型与权限`
+        }
+      />
+    )
+  }
 
-  return (
-    <div className={styles.card}>
-      <div className={styles.headerRow}>
-        <div>
-          <strong>多租户权限管控（已启用）</strong>
-          <p className={styles.subtitle}>
-            当前管理员：{status.user.displayName} ({status.user.username})。请在左侧“设置 → 多租户与权限”中管理子用户、插件工具权限与 API 配额。
-          </p>
-        </div>
-        <span className={styles.badge}>已激活</span>
-      </div>
-    </div>
-  )
+  return null
 }

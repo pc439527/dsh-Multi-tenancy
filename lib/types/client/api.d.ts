@@ -29,6 +29,16 @@ export interface ClientTenantUser {
         monthlyTokens: number;
     };
 }
+export type LoginPageTheme = 'obsidian' | 'minimal-light' | 'auto';
+export interface LoginPageConfig {
+    title: string;
+    subtitle: string;
+    submitLabel: string;
+    footerHint: string;
+    logoUrl: string;
+    theme: LoginPageTheme;
+    customCss: string;
+}
 export interface AdminOverviewPayload {
     config: {
         enabled: boolean;
@@ -37,6 +47,7 @@ export interface AdminOverviewPayload {
         allowAdminViewAllSessions: boolean;
         tenantWorkspaceRoot: string;
     };
+    loginPage: LoginPageConfig;
     users: ClientTenantUser[];
     tools: Array<{
         name: string;
@@ -81,6 +92,7 @@ export declare function fetchAdminOverview(): Promise<AdminOverviewPayload>;
 export declare function setMultiTenancyEnabled(enabled: boolean): Promise<{
     enabled: boolean;
 }>;
+export declare function saveLoginPageConfig(patch: Partial<LoginPageConfig>): Promise<LoginPageConfig>;
 export declare function createTenantUser(input: {
     username: string;
     password: string;

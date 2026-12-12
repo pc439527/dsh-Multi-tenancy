@@ -1,4 +1,4 @@
-import { type TenantRole, type TenantUser, type UsageBucket, type UserQuota } from './types.ts';
+import { type LoginPageConfig, type TenantRole, type TenantUser, type UsageBucket, type UserQuota } from './types.ts';
 export interface CreateUserInput {
     username: string;
     password: string;
@@ -40,6 +40,8 @@ export declare class TenantStore {
     getSigningSecret(): Buffer;
     getEnabledOverride(): boolean | undefined;
     setEnabledOverride(enabled: boolean): Promise<void>;
+    getLoginPageConfig(): LoginPageConfig;
+    setLoginPageConfig(patch: Partial<LoginPageConfig>): Promise<LoginPageConfig>;
     hasAnyAdmin(): boolean;
     hasAnyUser(): boolean;
     listUsers(): TenantUser[];

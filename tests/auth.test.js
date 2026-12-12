@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { decodeSessionCookie, encodeSessionCookie, extractCookie, TENANT_COOKIE_NAME } from '../lib/auth/cookie.js'
 import { TenantConnectionGuard } from '../lib/auth/connection-guard.js'
+import { renderLoginPageHtml } from '../lib/auth/login-page.js'
 import { resolveConfig } from '../lib/config.js'
 import { hashPassword, verifyPassword } from '../lib/store/password.js'
 import { TenantStore } from '../lib/store/tenant-store.js'
@@ -139,6 +140,52 @@ test('connection guard redirects unauthenticated index requests and honors token
     assert.equal(statusCode, 302)
     assert.equal(location, '/login')
     dispose()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('login page config persists, validates logoUrl, and renders fixed required fields with sanitized customCss', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-mt-login-cfg-'))
+  try {
+    const file = join(dir, 'store.json')
+    const store = new TenantStore(file)
+    await store.load()
+
+    await assert.rejects(
+      () => store.setLoginPageConfig({ logoUrl: 'javascript:alert(1)' }),
+      /Logo 地址仅支持/,
+    )
+
+    const saved = await store.setLoginPageConfig({
+      title: 'Acme AI Workspace',
+      subtitle: '内部研发工作台',
+      submitLabel: '立即进入',
+      footerHint: '有问题请联系 IT',
+      logoUrl: 'https://example.com/logo.png',
+      theme: 'minimal-light',
+      customCss: '.dsh-login-card { border-radius: 20px; }</style><script>alert(1)</script>',
+    })
+    assert.equal(saved.title, 'Acme AI Workspace')
+    assert.equal(saved.theme, 'minimal-light')
+
+    const reloaded = new TenantStore(file)
+    await reloaded.load()
+    const cfg = reloaded.getLoginPageConfig()
+    assert.equal(cfg.title, 'Acme AI Workspace')
+    assert.equal(cfg.logoUrl, 'https://example.com/logo.png')
+
+    const html = renderLoginPageHtml({ needsBootstrap: false, loginPage: cfg })
+    assert.match(html, /id="authForm"/)
+    assert.match(html, /id="username"/)
+    assert.match(html, /name="username"/)
+    assert.match(html, /id="password"/)
+    assert.match(html, /name="password"/)
+    assert.match(html, /id="submitBtn"/)
+    assert.match(html, /data-theme="minimal-light"/)
+    assert.match(html, /Acme AI Workspace/)
+    assert.match(html, /立即进入/)
+    assert.doesNotMatch(html, /<\/style><script>alert\(1\)<\/script>/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

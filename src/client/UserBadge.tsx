@@ -9,8 +9,21 @@ import {
 } from './api.ts'
 import styles from './styles.module.css'
 
-export function UserBadge() {
-  const [user, setUser] = useState<ClientTenantUser | null>(() => readInjectedUser())
+export interface AccountSettingsCardProps {
+  /** 若调用方已获取当前用户，可直接传入避免重复请求 */
+  user?: ClientTenantUser | null
+  /** 可选附加说明文案 */
+  description?: string
+}
+
+/**
+ * 嵌入 DSH 原生设置页（通用设置 / 账号与多租户）的当前登录账号行组件，
+ * 提供账号信息展示、修改密码与退出登录，不再占用侧边栏左下角空间。
+ */
+export function AccountSettingsCard(props: AccountSettingsCardProps = {}) {
+  const [loadedUser, setLoadedUser] = useState<ClientTenantUser | null>(() =>
+    props.user !== undefined ? props.user : readInjectedUser(),
+  )
   const [showPwdModal, setShowPwdModal] = useState(false)
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -20,19 +33,25 @@ export function UserBadge() {
   const [changing, setChanging] = useState(false)
 
   const refreshUser = useCallback(() => {
+    if (props.user !== undefined) return
     void fetchCurrentUser().then((loaded) => {
-      setUser(loaded)
+      setLoadedUser(loaded)
     })
-  }, [])
+  }, [props.user])
 
   useEffect(() => {
+    if (props.user !== undefined) {
+      setLoadedUser(props.user)
+      return
+    }
     refreshUser()
     window.addEventListener(AUTH_CHANGED_EVENT, refreshUser)
     return () => {
       window.removeEventListener(AUTH_CHANGED_EVENT, refreshUser)
     }
-  }, [refreshUser])
+  }, [props.user, refreshUser])
 
+  const user = props.user !== undefined ? props.user : loadedUser
   if (!user) return null
 
   const openPwdModal = () => {
@@ -72,35 +91,50 @@ export function UserBadge() {
 
   return (
     <>
-      <div className={styles.footerWidget}>
-        <span className={styles.userChip} title={`${user.displayName} (${user.username})`}>
-          {user.displayName}
-        </span>
-        <button
-          type="button"
-          className={styles.btn}
-          onClick={openPwdModal}
-          disabled={changing}
-          title="修改登录密码"
-        >
-          改密
-        </button>
-        <button
-          type="button"
-          className={`${styles.btn} ${styles.btnDanger}`}
-          onClick={() => void logoutCurrentUser()}
-          title="退出当前账号"
-        >
-          退出
-        </button>
+      <div className={styles.settingsAccountRow}>
+        <div className={styles.settingsAccountLeft}>
+          <span className={styles.wbAvatar}>{(user.displayName || user.username).slice(0, 1).toUpperCase()}</span>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 13.5 }}>{user.displayName}</strong>
+              <span className={`${styles.badge} ${user.role === 'admin' ? '' : styles.badgeMuted}`}>
+                {user.role === 'admin' ? '系统管理员' : '普通子用户'}
+              </span>
+            </div>
+            <div className={styles.subtitle}>
+              {props.description ?? `账号：${user.username}${user.workspaceDir ? ` · 工作区：${user.workspaceDir}` : ''}`}
+            </div>
+          </div>
+        </div>
+        <div className={styles.btnRow}>
+          <button
+            type="button"
+            className={styles.btn}
+            onClick={openPwdModal}
+            disabled={changing}
+          >
+            修改密码
+          </button>
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.btnDanger}`}
+            onClick={() => void logoutCurrentUser()}
+          >
+            退出登录
+          </button>
+        </div>
       </div>
 
       {showPwdModal && (
         <div className={styles.overlayBackdrop}>
           <form className={styles.overlayCard} onSubmit={(e) => void handleChangePassword(e)}>
             <div className={styles.headerRow}>
-              <h3 className={styles.title}>修改密码</h3>
-              <button type="button" className={styles.btn} onClick={() => setShowPwdModal(false)}>
+              <h3 className={styles.title}>修改登录密码</h3>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnGhost}`}
+                onClick={() => setShowPwdModal(false)}
+              >
                 关闭
               </button>
             </div>
@@ -142,7 +176,10 @@ export function UserBadge() {
                 minLength={6}
               />
             </div>
-            <div className={styles.btnRow}>
+            <div className={styles.btnRow} style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className={styles.btn} onClick={() => setShowPwdModal(false)}>
+                取消
+              </button>
               <button type="submit" className={`${styles.btn} ${styles.btnPrimary}`} disabled={changing}>
                 {changing ? '保存中…' : '确认修改'}
               </button>
@@ -153,3 +190,6 @@ export function UserBadge() {
     </>
   )
 }
+
+/** 保持兼容导出 */
+export const UserBadge = AccountSettingsCard

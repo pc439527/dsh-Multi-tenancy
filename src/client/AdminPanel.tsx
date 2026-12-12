@@ -16,6 +16,7 @@ import {
   type ClientTenantUser,
 } from './api.ts'
 import styles from './styles.module.css'
+import { AccountSettingsCard } from './UserBadge.tsx'
 
 export function AdminPanel() {
   const [authStatus, setAuthStatus] = useState<AuthStatusPayload | null>(null)
@@ -199,13 +200,16 @@ export function AdminPanel() {
     )
   }
 
-  // 场景 3：普通子用户不可见管理控制台
+  // 场景 3：普通子用户展示自己的账号卡片（改密 / 退出登录）与只读提示
   if (authStatus.user?.role !== 'admin') {
     return (
       <div className={styles.panel}>
+        <AccountSettingsCard user={authStatus.user} />
         <div className={styles.card}>
-          <strong>当前登录：{authStatus.user?.displayName} ({authStatus.user?.username})</strong>
-          <p className={styles.subtitle}>普通子用户无权修改全局多租户与插件权限配置，如需调整请联系系统管理员。</p>
+          <strong>权限说明</strong>
+          <p className={styles.subtitle}>
+            普通子用户无权修改全局多租户与插件权限配置，如需调整可用模型、配额或插件范围，请联系系统管理员。
+          </p>
         </div>
       </div>
     )
@@ -351,6 +355,8 @@ export function AdminPanel() {
 
   return (
     <div className={styles.panel}>
+      <AccountSettingsCard user={authStatus.user} />
+
       <div className={styles.headerRow}>
         <div>
           <h2 className={styles.title}>多租户与权限管理</h2>

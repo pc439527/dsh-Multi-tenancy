@@ -3,7 +3,7 @@ import { fetchJsonResponse, readJsonBody, sendJson } from '../auth/routes.ts'
 import type { MultiTenancyConfig } from '../config.ts'
 import type { ToolCatalogItem } from '../plugins/catalog.ts'
 import type { CreateUserInput, TenantStore, UpdateUserInput } from '../store/tenant-store.ts'
-import { toPublicUser, type TenantUser } from '../store/types.ts'
+import { toPublicUser, type LoginPageConfig, type TenantUser } from '../store/types.ts'
 
 export const ADMIN_API_BASE_PATH = '/plugins/dsh-multi-tenancy/api'
 export const DESKTOP_ADMIN_ROUTE = '/api/dsh-multi-tenancy/admin'
@@ -41,6 +41,7 @@ async function buildOverviewPayload(deps: AdminRoutesDeps) {
       allowAdminViewAllSessions: cfg.allowAdminViewAllSessions,
       tenantWorkspaceRoot: cfg.tenantWorkspaceRoot,
     },
+    loginPage: deps.store.getLoginPageConfig(),
     users,
     tools: deps.listTools(),
     models,
@@ -82,6 +83,18 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
         sendJson(res, 200, { ok: true, enabled: body.enabled })
       } catch (error) {
         sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '更新配置失败' })
+      }
+      return
+    }
+
+    // POST /login-page (保存登录页外观与自定义 CSS 配置)
+    if (subPath === '/login-page' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody<Partial<LoginPageConfig>>(req)
+        const saved = await deps.store.setLoginPageConfig(body)
+        sendJson(res, 200, { ok: true, loginPage: saved })
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '保存登录页配置失败' })
       }
       return
     }
@@ -193,6 +206,16 @@ export function createDesktopAdminFetchHandler(deps: AdminRoutesDeps) {
           return fetchJsonResponse(200, { ok: true, enabled: body.enabled })
         } catch (error) {
           return fetchJsonResponse(400, { ok: false, error: error instanceof Error ? error.message : '更新配置失败' })
+        }
+      }
+
+      if (action === 'set-login-page') {
+        try {
+          const patch = (body.loginPage && typeof body.loginPage === 'object' ? body.loginPage : body) as Partial<LoginPageConfig>
+          const saved = await deps.store.setLoginPageConfig(patch)
+          return fetchJsonResponse(200, { ok: true, loginPage: saved })
+        } catch (error) {
+          return fetchJsonResponse(400, { ok: false, error: error instanceof Error ? error.message : '保存登录页配置失败' })
         }
       }
 

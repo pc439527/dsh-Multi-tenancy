@@ -26,7 +26,7 @@ interface LoginAttemptState {
 
 const MAX_ATTEMPTS = 10
 const WINDOW_MS = 5 * 60 * 1000
-const MAX_JSON_BODY = 64 * 1024
+const MAX_JSON_BODY = 512 * 1024
 
 export async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
   const chunks: Buffer[] = []
@@ -107,13 +107,20 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
       res.end()
       return
     }
-    // 已登录用户访问 /login 直接跳回主页
-    if (deps.authenticateRequest(req)) {
+    const url = new URL(req.url ?? '/login', 'http://dsh.internal')
+    const isPreview = url.searchParams.get('preview') === '1'
+    const currentUser = deps.authenticateRequest(req)
+    // 已登录用户访问 /login 直接跳回主页（管理员带 ?preview=1 时允许预览登录页效果）
+    if (currentUser && !(isPreview && currentUser.role === 'admin')) {
       res.writeHead(302, { location: '/', 'cache-control': 'no-store' })
       res.end()
       return
     }
-    const html = renderLoginPageHtml({ needsBootstrap: !deps.store.hasAnyAdmin() })
+    const html = renderLoginPageHtml({
+      needsBootstrap: !deps.store.hasAnyAdmin(),
+      loginPage: deps.store.getLoginPageConfig(),
+      preview: isPreview,
+    })
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
