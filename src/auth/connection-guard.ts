@@ -221,16 +221,24 @@ export class TenantConnectionGuard {
 
   /**
    * 从新版 connection.authentication provider 收到的请求中解析租户用户。
-   * 供 `ctx.connection.authentication.register({ authenticate })` 使用。
+   * 兼容原生 WHATWG Headers、跨 realm Headers-like（带 .get() 方法）以及 node:http IncomingHttpHeaders。
    */
   authenticateTrustRequest(request: ConnectionTrustRequestLike): TenantUser | undefined {
-    const headers = request.headers
-    const cookieHeader =
-      headers instanceof Headers
-        ? (headers.get('cookie') ?? undefined)
-        : typeof (headers as Record<string, unknown> | undefined)?.cookie === 'string'
-          ? ((headers as Record<string, unknown>).cookie as string)
-          : undefined
+    const headers = request.headers as
+      | { get?: (name: string) => string | null }
+      | Record<string, string | readonly string[] | undefined>
+      | undefined
+    let cookieHeader: string | undefined
+    if (headers && typeof (headers as { get?: unknown }).get === 'function') {
+      cookieHeader = (headers as { get(name: string): string | null }).get('cookie') ?? undefined
+    } else if (headers && typeof headers === 'object') {
+      const raw = (headers as Record<string, unknown>).cookie ?? (headers as Record<string, unknown>).Cookie
+      if (typeof raw === 'string') {
+        cookieHeader = raw
+      } else if (Array.isArray(raw)) {
+        cookieHeader = raw.join('; ')
+      }
+    }
     const rawCookie = extractCookie(cookieHeader)
     return this.authenticateToken(rawCookie)
   }
@@ -258,8 +266,11 @@ export class TenantConnectionGuard {
    * 同时覆盖根页面 `readRoot`、HTTP `/api/*` 以及 WebSocket `/api/remote.mux`，
    * 确保多租户 Cookie 始终优先于 DSH 内置 `dsh-host-authentication-token`（避免残留原生 owner Cookie 绕过隔离）。
    */
-  installOnAuthentication(connection: ConnectionLike): () => void {
-    const auth = connection.authentication
+  installOnAuthentication(
+    connection: ConnectionLike,
+    authService?: ConnectionLike['authentication'],
+  ): () => void {
+    const auth = authService ?? connection.authentication
     if (!auth || typeof auth.authenticate !== 'function') return () => {}
     const origAuthenticate = auth.authenticate.bind(auth)
 

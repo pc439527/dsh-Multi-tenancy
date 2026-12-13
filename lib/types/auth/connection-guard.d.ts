@@ -96,7 +96,7 @@ export declare class TenantConnectionGuard {
     resolvePeerForRequest(connection: ConnectionLike, user: TenantUser, reqUrl?: string | URL): PeerLike;
     /**
      * 从新版 connection.authentication provider 收到的请求中解析租户用户。
-     * 供 `ctx.connection.authentication.register({ authenticate })` 使用。
+     * 兼容原生 WHATWG Headers、跨 realm Headers-like（带 .get() 方法）以及 node:http IncomingHttpHeaders。
      */
     authenticateTrustRequest(request: ConnectionTrustRequestLike): TenantUser | undefined;
     /**
@@ -111,7 +111,7 @@ export declare class TenantConnectionGuard {
      * 同时覆盖根页面 `readRoot`、HTTP `/api/*` 以及 WebSocket `/api/remote.mux`，
      * 确保多租户 Cookie 始终优先于 DSH 内置 `dsh-host-authentication-token`（避免残留原生 owner Cookie 绕过隔离）。
      */
-    installOnAuthentication(connection: ConnectionLike): () => void;
+    installOnAuthentication(connection: ConnectionLike, authService?: ConnectionLike['authentication']): () => void;
     /**
      * 构造挂载在 `webserver/authorize`（prepend = true）的前置准入处理器（DSH 0.3+）。
      * 必须优先于 DSH 内置 `dsh-host-authentication-token` 执行，避免浏览器残留原生 owner Cookie

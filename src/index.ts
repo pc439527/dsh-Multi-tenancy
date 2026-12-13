@@ -221,19 +221,8 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
       if (connectionRef === connection) connectionRef = undefined
     })
     // 0.3.0+ 新架构：优先包装 connection.authentication.authenticate（同时覆盖根页面 readRoot、
-    // HTTP API 与 WebSocket /api/remote.mux），并注册 provider 作为兜底。
-    if (connection.authentication?.authenticate) {
-      connCtx.effect(
-        () => guard.installOnAuthentication(connection),
-        'multi-tenancy: authentication priority guard',
-      )
-    } else if (connection.authentication?.register) {
-      const provider = guard.createAuthenticationProvider(connection)
-      const dispose = connection.authentication.register(provider)
-      connCtx.effect(() => () => {
-        void dispose()
-      }, 'multi-tenancy: authentication provider')
-    } else {
+    // HTTP API 与 WebSocket /api/remote.mux），若未暴露则回退到旧版 installOnConnection。
+    if (!connection.authentication?.authenticate && !connection.authentication?.register) {
       connCtx.effect(() => guard.installOnConnection(connection), 'multi-tenancy: connection guard')
     }
     connCtx.effect(() => () => guard.disposeAll(), 'multi-tenancy: peer pool cleanup')
@@ -259,6 +248,25 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
           }),
         'multi-tenancy: desktop admin fetch route',
       )
+    }
+  })
+
+  // 2b. 显式注入 connection.authentication（独立嵌套服务），优先拦截所有认证入口
+  ctx.inject(['connection', 'connection.authentication'], (authCtx) => {
+    const connection = authCtx.get('connection') as ConnectionLike
+    const authService = authCtx.get('connection.authentication') as ConnectionLike['authentication']
+    if (authService?.authenticate) {
+      authCtx.effect(
+        () => guard.installOnAuthentication(connection, authService),
+        'multi-tenancy: authentication priority guard',
+      )
+      ctx.logger?.info('[multi-tenancy] 已挂载 connection.authentication 优先鉴权守卫')
+    } else if (authService?.register) {
+      const provider = guard.createAuthenticationProvider(connection)
+      const dispose = authService.register(provider)
+      authCtx.effect(() => () => {
+        void dispose()
+      }, 'multi-tenancy: authentication provider')
     }
   })
 
