@@ -19,6 +19,11 @@ export interface ConnectionLike {
         register(provider: {
             authenticate(request: ConnectionTrustRequestLike): PeerLike | undefined;
         }): () => void | Promise<void>;
+        authenticate?(request: ConnectionTrustRequestLike): {
+            peer: PeerLike;
+        } | {
+            rejection: number;
+        };
     };
     authorizeIndex?(req: IncomingMessage, res: ServerResponse): boolean;
     admit(request: IncomingMessage | ConnectionTrustRequestLike): {
@@ -101,6 +106,12 @@ export declare class TenantConnectionGuard {
     createAuthenticationProvider(connection: ConnectionLike): {
         authenticate(request: ConnectionTrustRequestLike): PeerLike | undefined;
     };
+    /**
+     * 包装 `connection.authentication.authenticate`（DSH 0.3+ 核心统一认证入口）：
+     * 同时覆盖根页面 `readRoot`、HTTP `/api/*` 以及 WebSocket `/api/remote.mux`，
+     * 确保多租户 Cookie 始终优先于 DSH 内置 `dsh-host-authentication-token`（避免残留原生 owner Cookie 绕过隔离）。
+     */
+    installOnAuthentication(connection: ConnectionLike): () => void;
     /**
      * 构造挂载在 `webserver/authorize`（prepend = true）的前置准入处理器（DSH 0.3+）。
      * 必须优先于 DSH 内置 `dsh-host-authentication-token` 执行，避免浏览器残留原生 owner Cookie

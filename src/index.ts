@@ -220,9 +220,14 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
     connCtx.effect(() => () => {
       if (connectionRef === connection) connectionRef = undefined
     })
-    // 0.3.0+ 新架构：注册 connection.authentication 凭证校验器，
-    // 由 DSH 在 webserver/authorize 时调用，返回租户 Peer（或对已授权插件 Fetch 路由返回 browserPeer）。
-    if (connection.authentication?.register) {
+    // 0.3.0+ 新架构：优先包装 connection.authentication.authenticate（同时覆盖根页面 readRoot、
+    // HTTP API 与 WebSocket /api/remote.mux），并注册 provider 作为兜底。
+    if (connection.authentication?.authenticate) {
+      connCtx.effect(
+        () => guard.installOnAuthentication(connection),
+        'multi-tenancy: authentication priority guard',
+      )
+    } else if (connection.authentication?.register) {
       const provider = guard.createAuthenticationProvider(connection)
       const dispose = connection.authentication.register(provider)
       connCtx.effect(() => () => {

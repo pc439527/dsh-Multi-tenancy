@@ -22,6 +22,7 @@ export interface ConnectionLike {
   readonly fetchRoutes?: ReadonlyMap<string, unknown>
   readonly authentication?: {
     register(provider: { authenticate(request: ConnectionTrustRequestLike): PeerLike | undefined }): () => void | Promise<void>
+    authenticate?(request: ConnectionTrustRequestLike): { peer: PeerLike } | { rejection: number }
   }
   authorizeIndex?(req: IncomingMessage, res: ServerResponse): boolean
   admit(request: IncomingMessage | ConnectionTrustRequestLike): { peer: PeerLike } | { rejection: number }
@@ -249,6 +250,37 @@ export class TenantConnectionGuard {
         if (!user) return undefined
         return this.resolvePeerForRequest(connection, user, request.url)
       },
+    }
+  }
+
+  /**
+   * 包装 `connection.authentication.authenticate`（DSH 0.3+ 核心统一认证入口）：
+   * 同时覆盖根页面 `readRoot`、HTTP `/api/*` 以及 WebSocket `/api/remote.mux`，
+   * 确保多租户 Cookie 始终优先于 DSH 内置 `dsh-host-authentication-token`（避免残留原生 owner Cookie 绕过隔离）。
+   */
+  installOnAuthentication(connection: ConnectionLike): () => void {
+    const auth = connection.authentication
+    if (!auth || typeof auth.authenticate !== 'function') return () => {}
+    const origAuthenticate = auth.authenticate.bind(auth)
+
+    auth.authenticate = (request: ConnectionTrustRequestLike) => {
+      const cfg = this.getConfig()
+      if (!cfg.enabled || !this.store.hasAnyAdmin()) {
+        return origAuthenticate(request)
+      }
+      const user = this.authenticateTrustRequest(request)
+      if (user) {
+        this.lastAuthorizedUser = user
+        return { peer: this.resolvePeerForRequest(connection, user, request.url) }
+      }
+      if (cfg.allowLaunchTokenBypass) {
+        return origAuthenticate(request)
+      }
+      return { rejection: 401 }
+    }
+
+    return () => {
+      auth.authenticate = origAuthenticate
     }
   }
 
