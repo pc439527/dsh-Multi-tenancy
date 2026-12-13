@@ -1,6 +1,6 @@
 import type { MultiTenancyConfig } from '../config.ts'
 import type { TenantStore } from '../store/tenant-store.ts'
-import type { TenantPrincipal, TenantUser } from '../store/types.ts'
+import { isUserExpired, type TenantPrincipal, type TenantUser } from '../store/types.ts'
 
 /** 普通子用户在 global 资源上允许调用的基础只读/会话入口动作 */
 export const USER_GLOBAL_ACTIONS: readonly string[] = [
@@ -250,7 +250,7 @@ export function createMultiTenancyPolicy(
   return {
     bindings(principal: TenantPrincipal): readonly RemoteAccessBindingLike[] {
       const user = store.getUserById(principal.userId)
-      if (!user || user.disabled) {
+      if (!user || user.disabled || isUserExpired(user)) {
         return []
       }
 
@@ -381,7 +381,7 @@ export function installSessionCreateAccessGuard(
     }
 
     const user = store.getUserById(request.principal.userId)
-    if (!user || user.disabled) return baseDecision
+    if (!user || user.disabled || isUserExpired(user)) return baseDecision
 
     const cfg = getConfig()
     const isAdmin = user.role === 'admin'

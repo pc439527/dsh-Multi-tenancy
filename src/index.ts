@@ -302,29 +302,17 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
       'multi-tenancy: admin api routes',
     )
 
-    // 未登录访问受保护页面时重定向到 /login（替代旧版 authorizeIndex）
-    webCtx.effect(() =>
-      webCtx.on(
-        'webserver/authorize',
-        (...args: unknown[]) => {
-          const request = args[0] as { headers: unknown; url?: URL | string }
-          const policy = args[1] as string
-          if (!getConfig().enabled) return undefined
-          if (policy !== 'required') return undefined
-          const url = typeof request.url === 'string' ? request.url : (request.url?.pathname ?? '/')
-          if (url.startsWith('/login') || url.startsWith('/plugins/') || url.startsWith('/api/')) return undefined
-          const pathOnly = url.split('?')[0]
-          const isPagePath = pathOnly === '/' || pathOnly === '/index.html'
-          const headers = request.headers as { accept?: string | string[] } | undefined
-          const accept = Array.isArray(headers?.accept) ? headers?.accept.join(',') : headers?.accept
-          if (!isPagePath && (!accept || !accept.includes('text/html'))) return undefined
-          const user = guard.authenticateTrustRequest({ headers: request.headers as never })
-          if (user) return undefined
-          const peer = connectionRef?.browserPeer
-          return peer ? { kind: 'allow', peer } : undefined
-        },
-        true,
-      ),
+    // 优先于 DSH 内置 token 认证执行 webserver/authorize：
+    // 1. 已登录多租户用户（含 HTTP 与 WebSocket /api/remote.mux）强制返回 tenant-user Peer，防止原生 owner Cookie 穿透隔离；
+    // 2. 未登录且关闭 launchToken 旁路时直接返回 401（页面访问已由下方 webserver/request 优先 302 到 /login）。
+    webCtx.effect(
+      () =>
+        webCtx.on(
+          'webserver/authorize',
+          guard.createWebAuthorizeHandler(() => connectionRef) as (...args: unknown[]) => unknown,
+          true,
+        ),
+      'multi-tenancy: webserver authorize priority guard',
     )
     webCtx.effect(() => guard.installWebAuthRedirect((evt, listener) => webCtx.on(evt, listener, true) as never))
 

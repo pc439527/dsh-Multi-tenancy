@@ -33,6 +33,7 @@ export interface ConnectionLike {
         rejection: number;
     };
     isTrusted?(req: IncomingMessage): boolean;
+    isTrustedRequest?(req: ConnectionTrustRequestLike): boolean;
     createPeer(options: {
         principal: unknown;
         interactions?: 'answer' | 'none';
@@ -100,6 +101,23 @@ export declare class TenantConnectionGuard {
     createAuthenticationProvider(connection: ConnectionLike): {
         authenticate(request: ConnectionTrustRequestLike): PeerLike | undefined;
     };
+    /**
+     * 构造挂载在 `webserver/authorize`（prepend = true）的前置准入处理器（DSH 0.3+）。
+     * 必须优先于 DSH 内置 `dsh-host-authentication-token` 执行，避免浏览器残留原生 owner Cookie
+     * 将普通子用户的 HTTP / WebSocket（/api/remote.mux）请求误判为 owner 而绕过工作区与会话隔离。
+     */
+    createWebAuthorizeHandler(getConnection: () => ConnectionLike | undefined): (request: {
+        headers: unknown;
+        method?: string;
+        url?: URL | string;
+        [key: string]: unknown;
+    }, policy: string) => {
+        kind: "allow";
+        peer?: PeerLike;
+    } | {
+        kind: "deny";
+        status: number;
+    } | undefined;
     /**
      * 从新版 webserver/index-inject 提供的 Peer 中解析当前登录用户。
      */

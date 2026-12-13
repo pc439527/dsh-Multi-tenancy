@@ -1,6 +1,6 @@
 import type { MultiTenancyConfig } from '../config.ts';
 import type { TenantStore } from '../store/tenant-store.ts';
-import type { TenantPrincipal, TenantUser } from '../store/types.ts';
+import { type TenantPrincipal, type TenantUser } from '../store/types.ts';
 /** 普通子用户在 global 资源上允许调用的基础只读/会话入口动作 */
 export declare const USER_GLOBAL_ACTIONS: readonly string[];
 /** 管理员在以 tenant-user 身份登录（开启侧边栏会话隔离）时额外允许的管理动作 */

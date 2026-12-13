@@ -27,6 +27,7 @@ export interface ConnectionLike {
   admit(request: IncomingMessage | ConnectionTrustRequestLike): { peer: PeerLike } | { rejection: number }
   admitConnection?(req: IncomingMessage): { peer: PeerLike; release: () => Promise<void> } | { rejection: number }
   isTrusted?(req: IncomingMessage): boolean
+  isTrustedRequest?(req: ConnectionTrustRequestLike): boolean
   createPeer(options: { principal: unknown; interactions?: 'answer' | 'none' }): PeerLike
 }
 
@@ -248,6 +249,56 @@ export class TenantConnectionGuard {
         if (!user) return undefined
         return this.resolvePeerForRequest(connection, user, request.url)
       },
+    }
+  }
+
+  /**
+   * 构造挂载在 `webserver/authorize`（prepend = true）的前置准入处理器（DSH 0.3+）。
+   * 必须优先于 DSH 内置 `dsh-host-authentication-token` 执行，避免浏览器残留原生 owner Cookie
+   * 将普通子用户的 HTTP / WebSocket（/api/remote.mux）请求误判为 owner 而绕过工作区与会话隔离。
+   */
+  createWebAuthorizeHandler(getConnection: () => ConnectionLike | undefined) {
+    return (
+      request: { headers: unknown; method?: string; url?: URL | string; [key: string]: unknown },
+      policy: string,
+    ): { kind: 'allow'; peer?: PeerLike } | { kind: 'deny'; status: number } | undefined => {
+      const cfg = this.getConfig()
+      if (!cfg.enabled || !this.store.hasAnyAdmin()) return undefined
+      if (policy !== 'required') return undefined
+
+      const connection = getConnection()
+      if (!connection) return undefined
+
+      const urlHref =
+        typeof request.url === 'string'
+          ? request.url
+          : request.url instanceof URL
+            ? request.url.href
+            : 'http://dsh.internal/'
+      const facts: ConnectionTrustRequestLike = {
+        ...request,
+        headers: request.headers as ConnectionTrustRequestLike['headers'],
+        url: urlHref,
+      }
+
+      if (typeof connection.isTrustedRequest === 'function' && !connection.isTrustedRequest(facts)) {
+        return { kind: 'deny', status: 403 }
+      }
+
+      const user = this.authenticateTrustRequest(facts)
+      if (user) {
+        this.lastAuthorizedUser = user
+        return {
+          kind: 'allow',
+          peer: this.resolvePeerForRequest(connection, user, request.url),
+        }
+      }
+
+      if (cfg.allowLaunchTokenBypass) {
+        return undefined
+      }
+
+      return { kind: 'deny', status: 401 }
     }
   }
 

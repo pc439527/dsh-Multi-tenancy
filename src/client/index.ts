@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import { AdminPanel } from './AdminPanel.tsx'
+import { readInjectedUser, type ClientTenantUser } from './api.ts'
 import { LoginOverlay } from './LoginOverlay.tsx'
 import { SetupCard } from './SetupCard.tsx'
 import { TenantWorkbench } from './TenantWorkbench.tsx'
@@ -9,9 +10,58 @@ export const name = 'dsh-multi-tenancy'
 export const inject = ['slots'] as const
 const WORKBENCH_PANEL_ID = 'multi-tenancy-console'
 
+interface SlotEntryLike {
+  options?: { id?: string; [key: string]: unknown }
+  [key: string]: unknown
+}
+
 interface SlotsServiceLike {
   inject(slotName: string, callback: () => () => void): () => void
   register(options: Record<string, unknown>, component: unknown): () => void
+  entriesOfSlot?(slotName: string): SlotEntryLike[]
+}
+
+/** 始终允许普通子用户看到的内置核心面板 ID（不包含仅管理员可见的 plugins 插件市场） */
+const SUBUSER_CORE_PANEL_IDS = new Set<string>([
+  WORKBENCH_PANEL_ID,
+  'automations',
+  'code-review',
+  'review',
+])
+
+function normalizeToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^@[^/]+\//, '')
+    .replace(/^dsh-/, '')
+    .replace(/-panel$/, '')
+    .replace(/-visual$/, '')
+}
+
+function isSidebarPanelAllowedForSubUser(panelId: string, user: ClientTenantUser): boolean {
+  const id = panelId.trim().toLowerCase()
+  if (!id) return false
+  if (id === 'plugins') return false
+  if (SUBUSER_CORE_PANEL_IDS.has(id)) return true
+  const panelNorm = normalizeToken(id)
+  for (const rawEntry of user.allowedPlugins) {
+    const entry = rawEntry.trim().toLowerCase()
+    if (!entry) continue
+    if (entry === '*') return true
+    if (entry === id) return true
+    const entryNorm = normalizeToken(entry.split('/')[0] === entry ? entry : entry)
+    if (
+      entryNorm &&
+      panelNorm &&
+      (entryNorm === panelNorm ||
+        entryNorm.includes(panelNorm) ||
+        panelNorm.includes(entryNorm))
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 function MultiTenancySectionIcon(props: { size?: number }) {
@@ -39,7 +89,23 @@ export function apply(ctx: Context): void {
     const slots = (ctx as unknown as { slots?: SlotsServiceLike }).slots
     if (!slots) return
 
-    // 0. 左侧导航栏独立入口 + 主内容区全屏工作台（参照 WeKnora 知识库样式）
+    const injectedUser = readInjectedUser()
+    const isSubUser = Boolean(injectedUser && injectedUser.role !== 'admin')
+
+    // 对普通子用户过滤侧边栏未授权的第三方插件与插件管理面板（后端 RBAC 与 Fetch 守卫同步强制拦截）
+    if (isSubUser && injectedUser && typeof slots.entriesOfSlot === 'function') {
+      const origEntriesOfSlot = slots.entriesOfSlot.bind(slots)
+      slots.entriesOfSlot = (slotName: string) => {
+        const entries = origEntriesOfSlot(slotName)
+        if (slotName !== 'sidebar.panellist') return entries
+        return entries.filter((entry) => {
+          const id = typeof entry?.options?.id === 'string' ? entry.options.id : ''
+          return isSidebarPanelAllowedForSubUser(id, injectedUser)
+        })
+      }
+    }
+
+    // 0. 左侧导航栏独立入口 + 主内容区全屏工作台
     slots.inject('main', () =>
       slots.register(
         {
@@ -56,7 +122,7 @@ export function apply(ctx: Context): void {
           name: 'sidebar.panellist',
           id: WORKBENCH_PANEL_ID,
           order: 29,
-          label: () => '多租户控制台',
+          label: () => (isSubUser ? '我的账号与配额' : '多租户控制台'),
         },
         MultiTenancySectionIcon,
       ),

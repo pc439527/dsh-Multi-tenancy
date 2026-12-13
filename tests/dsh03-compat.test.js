@@ -223,3 +223,49 @@ test('RBAC policy exposes DSH 0.3 models/* and pluginManager bundle actions appr
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('createWebAuthorizeHandler prioritizes tenant-user peer over stale native cookies and blocks unauthenticated API requests', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-mt-web-auth-03-'))
+  try {
+    const store = new TenantStore(join(dir, 'store.json'))
+    await store.load()
+    await store.createUser({ username: 'admin', password: 'Password123', role: 'admin' })
+    const alice = await store.createUser({ username: 'alice', password: 'Password123', role: 'user' })
+
+    const guard = new TenantConnectionGuard(store, () => resolveConfig({ enabled: true, allowLaunchTokenBypass: false }))
+    const browserPeer = { id: 'owner-peer', principal: { kind: 'owner' }, dispose: async () => {} }
+    const fakeConn = {
+      browserPeer,
+      fetchRoutes: new Map([['/api/remote.mux', {}]]),
+      isTrustedRequest: () => true,
+      admit: () => ({ peer: browserPeer }),
+      createPeer: ({ principal }) => ({ id: `peer:${principal.userId}`, principal, dispose: async () => {} }),
+    }
+    const handler = guard.createWebAuthorizeHandler(() => fakeConn)
+    const { value: aliceCookie } = encodeSessionCookie(alice.id, alice.tokenVersion, store.getSigningSecret(), 7)
+
+    // 1. 即使浏览器同时携带了 DSH 原生 Cookie，也必须优先返回 tenant-user Peer（/api/remote.mux WS 与 HTTP）
+    const wsDecision = handler(
+      {
+        headers: { cookie: `dsh_auth_token=stale-owner-token; ${TENANT_COOKIE_NAME}=${aliceCookie}` },
+        url: new URL('http://127.0.0.1:13080/api/remote.mux'),
+      },
+      'required',
+    )
+    assert.equal(wsDecision?.kind, 'allow')
+    assert.equal(wsDecision?.peer?.principal?.kind, 'tenant-user')
+    assert.equal(wsDecision?.peer?.principal?.userId, alice.id)
+
+    // 2. 未携带多租户 Cookie 且关闭 launchToken 旁路时，即使携带旧原生 Cookie 也直接拒绝 401
+    const unauthedDecision = handler(
+      {
+        headers: { cookie: 'dsh_auth_token=stale-owner-token' },
+        url: new URL('http://127.0.0.1:13080/api/remote.mux'),
+      },
+      'required',
+    )
+    assert.deepEqual(unauthedDecision, { kind: 'deny', status: 401 })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
