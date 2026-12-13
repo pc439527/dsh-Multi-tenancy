@@ -193,7 +193,15 @@ export class TenantConnectionGuard {
    * 放行对应插件的精确 Fetch 路由。
    */
   resolvePeerForRequest(connection: ConnectionLike, user: TenantUser, reqUrl?: string | URL): PeerLike {
-    if (reqUrl && connection.browserPeer) {
+    if (connection.browserPeer) {
+      // 第三方插件在 handler 内部直接调用 connection.admit({ headers })（不带 url）做二次鉴权时，
+      // 管理员返回 browserPeer（owner）以确保所有插件管理接口正常可用；普通子用户仍返回 tenant-user。
+      if (!reqUrl) {
+        if (user.role === 'admin') {
+          return connection.browserPeer
+        }
+        return this.getOrCreatePeer(connection, user)
+      }
       try {
         const pathname =
           reqUrl instanceof URL ? reqUrl.pathname : new URL(reqUrl, 'http://dsh.internal').pathname
