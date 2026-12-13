@@ -193,23 +193,41 @@ export class TenantConnectionGuard {
    * 放行对应插件的精确 Fetch 路由。
    */
   resolvePeerForRequest(connection: ConnectionLike, user: TenantUser, reqUrl?: string | URL): PeerLike {
-    if (reqUrl && connection.browserPeer && connection.fetchRoutes) {
+    if (reqUrl && connection.browserPeer) {
       try {
         const pathname =
           reqUrl instanceof URL ? reqUrl.pathname : new URL(reqUrl, 'http://dsh.internal').pathname
         const normalizedKey = pathname.replace(/^\/+/, '')
-        const isRegisteredFetchRoute =
-          connection.fetchRoutes.has(pathname) || connection.fetchRoutes.has(normalizedKey)
-        if (
-          isRegisteredFetchRoute &&
-          !pathname.startsWith('/api/dsh-multi-tenancy/') &&
-          pathname !== '/api/remote.mux'
-        ) {
-          const pluginSegment = pathname.startsWith('/api/')
-            ? (pathname.slice('/api/'.length).split('/')[0] ?? '')
-            : (normalizedKey.split('/')[0] ?? '')
-          if (user.role === 'admin' || (pluginSegment && isPluginAllowedForUser(user, pluginSegment))) {
-            return connection.browserPeer
+        // 核心 DSH 路由（首页、Remote RPC、WebSocket Mux、本插件自身路由）必须始终使用 tenant-user Peer，确保工作区/会话/RBAC 隔离生效
+        const isCoreTenantPath =
+          pathname === '/' ||
+          pathname === '/index.html' ||
+          pathname === '/api/remote' ||
+          pathname.startsWith('/api/remote/') ||
+          pathname === '/api/remote.mux' ||
+          pathname.startsWith('/api/dsh-multi-tenancy/') ||
+          pathname.startsWith('/plugins/dsh-multi-tenancy/')
+
+        if (!isCoreTenantPath) {
+          const isRegisteredFetchRoute = Boolean(
+            connection.fetchRoutes &&
+              (connection.fetchRoutes.has(pathname) || connection.fetchRoutes.has(normalizedKey)),
+          )
+          const isPluginRoute =
+            isRegisteredFetchRoute ||
+            pathname.startsWith('/api/') ||
+            pathname.startsWith('/plugins/') ||
+            pathname.startsWith('/dsh-service/')
+
+          if (isPluginRoute) {
+            const pluginSegment = pathname.startsWith('/api/')
+              ? (pathname.slice('/api/'.length).split('/')[0] ?? '')
+              : pathname.startsWith('/plugins/')
+                ? (pathname.slice('/plugins/'.length).split('/')[0] ?? '')
+                : (normalizedKey.split('/')[0] ?? '')
+            if (user.role === 'admin' || (pluginSegment && isPluginAllowedForUser(user, pluginSegment))) {
+              return connection.browserPeer
+            }
           }
         }
       } catch {
