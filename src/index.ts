@@ -45,7 +45,11 @@ export { Config }
 
 interface LooseContext {
   get(service: string): unknown
-  on(event: string, listener: (...args: unknown[]) => unknown, prepend?: boolean): () => void
+  on(
+    event: string,
+    listener: (...args: unknown[]) => unknown,
+    options?: boolean | { prepend?: boolean; global?: boolean },
+  ): () => void
   inject(services: string[], callback: (ctx: LooseContext) => void): void
   effect(callback: () => (() => void | Promise<void>) | void, label?: string): () => void
   logger?: { info(...args: unknown[]): void; warn(...args: unknown[]): void; error(...args: unknown[]): void }
@@ -302,7 +306,7 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
       'multi-tenancy: admin api routes',
     )
 
-    // 优先于 DSH 内置 token 认证执行 webserver/authorize：
+    // 优先于 DSH 内置 token 认证执行 webserver/authorize（必须传 global: true 跨插件 isolation 生效）：
     // 1. 已登录多租户用户（含 HTTP 与 WebSocket /api/remote.mux）强制返回 tenant-user Peer，防止原生 owner Cookie 穿透隔离；
     // 2. 未登录且关闭 launchToken 旁路时直接返回 401（页面访问已由下方 webserver/request 优先 302 到 /login）。
     webCtx.effect(
@@ -310,21 +314,27 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
         webCtx.on(
           'webserver/authorize',
           guard.createWebAuthorizeHandler(() => connectionRef) as (...args: unknown[]) => unknown,
-          true,
+          { prepend: true, global: true },
         ),
       'multi-tenancy: webserver authorize priority guard',
     )
-    webCtx.effect(() => guard.installWebAuthRedirect((evt, listener) => webCtx.on(evt, listener, true) as never))
+    webCtx.effect(() =>
+      guard.installWebAuthRedirect((evt, listener) => webCtx.on(evt, listener, { prepend: true, global: true }) as never),
+    )
 
-    webCtx.on('webserver/index-inject', (table, peer) => {
-      if (Array.isArray(table)) {
-        guard.appendIndexInjections(
-          table as Array<{ kind: string; name: string; value: unknown }>,
-          remoteAccessRef,
-          peer as never,
-        )
-      }
-    })
+    webCtx.on(
+      'webserver/index-inject',
+      (table, peer) => {
+        if (Array.isArray(table)) {
+          guard.appendIndexInjections(
+            table as Array<{ kind: string; name: string; value: unknown }>,
+            remoteAccessRef,
+            peer as never,
+          )
+        }
+      },
+      { global: true },
+    )
   })
 
   // 4. 捕获工作区注册表引用，并为所有尚未绑定 workspaceId 的用户自动注册隔离工作区
