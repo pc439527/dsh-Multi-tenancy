@@ -20,6 +20,7 @@ import { AuditLogsTab } from './AuditLogsTab.tsx'
 import { LoginPageSettingsTab } from './LoginPageSettingsTab.tsx'
 import styles from './styles.module.css'
 import { UsageTrendChart } from './UsageTrendChart.tsx'
+import { AccountSettingsCard } from './UserBadge.tsx'
 
 type WorkbenchTab = 'users' | 'permissions' | 'quotas' | 'plugins' | 'login-page' | 'audit'
 
@@ -767,7 +768,7 @@ export function TenantWorkbench() {
     )
   }
 
-  // 普通子用户视图：只读展示自己的配额与授权范围
+  // 普通子用户视图：展示账号操作（改密/退出登录）与个人配额、授权范围
   if (authStatus.user?.role !== 'admin') {
     const me = authStatus.user
     const exp = getExpiryMeta(me?.expiresAt)
@@ -777,6 +778,10 @@ export function TenantWorkbench() {
           <div className={styles.wbBrand}>我的账号与配额</div>
         </div>
         <div className={styles.wbBody}>
+          <AccountSettingsCard
+            user={me}
+            description={`${me?.username ?? ''} · 有效期：${exp.label}`}
+          />
           <div className={styles.wbStats}>
             <div className={styles.wbStatCard}>
               <span className={styles.wbStatLabel}>当前账号</span>
@@ -814,7 +819,6 @@ export function TenantWorkbench() {
               <p className={styles.mono} style={{ margin: '6px 0 0', wordBreak: 'break-all' }}>{me.workspaceDir}</p>
             </div>
           )}
-          <p className={styles.subtitle}>提示：如需修改密码或退出登录，请点击左下角「更多 → 设置 → 通用设置」。</p>
         </div>
       </div>
     )
