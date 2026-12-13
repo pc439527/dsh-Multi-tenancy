@@ -87,6 +87,7 @@ export function LoginPageSettingsTab({
   const [draft, setDraft] = useState<LoginPageConfig>(initialConfig)
   const [saving, setSaving] = useState(false)
   const [showRef, setShowRef] = useState(false)
+  const [previewMode, setPreviewMode] = useState<'login' | 'bootstrap'>('login')
 
   useEffect(() => {
     setDraft(initialConfig)
@@ -95,12 +96,28 @@ export function LoginPageSettingsTab({
   const previewHtml = useMemo(
     () =>
       renderLoginPageHtml({
-        needsBootstrap: false,
+        needsBootstrap: previewMode === 'bootstrap',
         loginPage: draft,
         preview: true,
       }),
-    [draft],
+    [draft, previewMode],
   )
+
+  const cssBytes = useMemo(() => new TextEncoder().encode(draft.customCss).length, [draft.customCss])
+
+  const handleCssKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== 'Tab') return
+    e.preventDefault()
+    const target = e.currentTarget
+    const start = target.selectionStart
+    const end = target.selectionEnd
+    const next = `${draft.customCss.slice(0, start)}  ${draft.customCss.slice(end)}`
+    setDraft({ ...draft, customCss: next })
+    window.requestAnimationFrame(() => {
+      target.selectionStart = start + 2
+      target.selectionEnd = start + 2
+    })
+  }
 
   const handleSave = async () => {
     setSaving(true)
@@ -134,14 +151,12 @@ export function LoginPageSettingsTab({
     <div className={styles.loginConfigSplit}>
       {/* 左侧配置表单 */}
       <div className={styles.wbDetailCard}>
-        <div className={styles.headerRow}>
-          <div>
+        <div className={styles.headerRow} style={{ flexWrap: 'nowrap', alignItems: 'flex-start' }}>
+          <div style={{ minWidth: 0 }}>
             <h3 className={styles.title}>登录页外观与自定义 CSS</h3>
-            <p className={styles.subtitle}>
-              固定保留用户名、密码与登录提交字段，可自由定制文案、主题和 CSS 样式。
-            </p>
+            <p className={styles.subtitle}>固定保留核心登录字段，可自由定制文案、主题与 CSS。</p>
           </div>
-          <div className={styles.btnRow}>
+          <div className={styles.btnRow} style={{ flexWrap: 'nowrap', flexShrink: 0 }}>
             <button type="button" className={styles.btn} onClick={() => void handleReset()} disabled={saving}>
               恢复默认
             </button>
@@ -263,9 +278,14 @@ export function LoginPageSettingsTab({
             className={`${styles.textarea} ${styles.codeArea}`}
             value={draft.customCss}
             onChange={(e) => setDraft({ ...draft, customCss: e.target.value })}
-            placeholder={`/* 示例：通过 CSS 变量或类名自定义登录页 */\n:root {\n  --dsh-login-accent: #4d6bfe;\n  --dsh-login-radius: 18px;\n}\n.dsh-login-card {\n  max-width: 420px;\n}`}
+            onKeyDown={handleCssKeyDown}
+            placeholder={`/* 示例：通过 CSS 变量或类名自定义登录页（支持 Tab 缩进） */\n:root {\n  --dsh-login-accent: #4d6bfe;\n  --dsh-login-radius: 18px;\n}\n.dsh-login-card {\n  max-width: 420px;\n}`}
             spellCheck={false}
           />
+          <div className={styles.headerRow}>
+            <span className={styles.subtitle}>支持 Tab 键插入 2 空格缩进；保存时自动过滤非法闭合标签</span>
+            <span className={styles.mono}>{(cssBytes / 1024).toFixed(1)} / 64.0 KB</span>
+          </div>
         </div>
 
         {/* 固定登录字段与选择器参考 */}
@@ -309,7 +329,24 @@ export function LoginPageSettingsTab({
             <span className={styles.previewDot} />
             <span className={styles.previewDot} />
           </div>
-          <span className={styles.previewAddress}>/login（实时预览）</span>
+          <div className={styles.btnRow} style={{ gap: 6 }}>
+            <button
+              type="button"
+              className={`${styles.filterPill} ${previewMode === 'login' ? styles.filterPillActive : ''}`}
+              style={{ height: 22, fontSize: 11 }}
+              onClick={() => setPreviewMode('login')}
+            >
+              登录态
+            </button>
+            <button
+              type="button"
+              className={`${styles.filterPill} ${previewMode === 'bootstrap' ? styles.filterPillActive : ''}`}
+              style={{ height: 22, fontSize: 11 }}
+              onClick={() => setPreviewMode('bootstrap')}
+            >
+              初始化态
+            </button>
+          </div>
           {!isDesktopTransport() ? (
             <a
               href="/login?preview=1"

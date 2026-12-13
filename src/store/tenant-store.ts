@@ -5,12 +5,16 @@ import { hashPassword, verifyPassword } from './password.ts'
 import {
   DEFAULT_LOGIN_PAGE_CONFIG,
   DEFAULT_USER_QUOTA,
+  isUserExpired,
+  type AuditAction,
+  type AuditLogEntry,
   type LoginPageConfig,
   type LoginPageTheme,
   type TenantRole,
   type TenantStoreData,
   type TenantUser,
   type UsageBucket,
+  type UsageTrendPoint,
   type UserQuota,
 } from './types.ts'
 
@@ -27,6 +31,7 @@ export interface CreateUserInput {
   allowShell?: boolean
   workspaceId?: string
   workspaceDir?: string
+  expiresAt?: number | null
   quota?: Partial<UserQuota>
 }
 
@@ -43,6 +48,7 @@ export interface UpdateUserInput {
   allowShell?: boolean
   workspaceId?: string
   workspaceDir?: string
+  expiresAt?: number | null
   quota?: Partial<UserQuota>
 }
 
@@ -69,8 +75,11 @@ function createEmptyStore(): TenantStoreData {
     sessionOwners: {},
     workspaceOwners: {},
     dailyUsage: {},
+    auditLogs: [],
   }
 }
+
+const MAX_AUDIT_LOGS = 500
 
 export class TenantStore {
   private readonly filePath: string
@@ -96,6 +105,7 @@ export class TenantStore {
           sessionOwners: parsed.sessionOwners ?? {},
           workspaceOwners: parsed.workspaceOwners ?? {},
           dailyUsage: parsed.dailyUsage ?? {},
+          auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs.slice(0, MAX_AUDIT_LOGS) : [],
         }
       } else {
         this.data = createEmptyStore()
@@ -224,7 +234,7 @@ export class TenantStore {
 
   authenticate(username: string, password: string): TenantUser | undefined {
     const user = this.getUserByUsername(username)
-    if (!user || user.disabled) return undefined
+    if (!user || user.disabled || isUserExpired(user)) return undefined
     if (!verifyPassword(password, user.passwordHash)) return undefined
     return user
   }
@@ -255,6 +265,9 @@ export class TenantStore {
       allowShell: input.allowShell ?? (role === 'admin'),
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
+      ...(typeof input.expiresAt === 'number' && Number.isFinite(input.expiresAt) && input.expiresAt > 0
+        ? { expiresAt: Math.floor(input.expiresAt) }
+        : {}),
       quota: {
         dailyRequests: input.quota?.dailyRequests ?? DEFAULT_USER_QUOTA.dailyRequests,
         dailyTokens: input.quota?.dailyTokens ?? DEFAULT_USER_QUOTA.dailyTokens,
@@ -311,6 +324,16 @@ export class TenantStore {
     }
     if (patch.workspaceDir !== undefined) {
       existing.workspaceDir = patch.workspaceDir || undefined
+    }
+    if (patch.expiresAt !== undefined) {
+      if (patch.expiresAt === null || patch.expiresAt <= 0 || !Number.isFinite(patch.expiresAt)) {
+        delete existing.expiresAt
+      } else {
+        existing.expiresAt = Math.floor(patch.expiresAt)
+        if (isUserExpired(existing)) {
+          bumpTokenVersion = true
+        }
+      }
     }
     if (patch.quota !== undefined) {
       existing.quota = {
@@ -419,6 +442,68 @@ export class TenantStore {
     bucket.outputTokens += safeOut
     bucket.totalTokens += safeIn + safeOut
     await this.persist()
+  }
+
+  getUsageTrend(days = 14, userId?: string, now = new Date()): UsageTrendPoint[] {
+    const safeDays = Math.max(1, Math.min(30, Math.floor(days)))
+    const keys: string[] = []
+    for (let i = safeDays - 1; i >= 0; i -= 1) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i)
+      keys.push(todayKey(d))
+    }
+    if (userId) {
+      const userDaily = this.data.dailyUsage[userId] ?? {}
+      return keys.map((date) => {
+        const b = userDaily[date]
+        return { date, requests: b?.requests ?? 0, totalTokens: b?.totalTokens ?? 0 }
+      })
+    }
+    return keys.map((date) => {
+      let requests = 0
+      let totalTokens = 0
+      for (const userDaily of Object.values(this.data.dailyUsage)) {
+        const b = userDaily[date]
+        if (b) {
+          requests += b.requests
+          totalTokens += b.totalTokens
+        }
+      }
+      return { date, requests, totalTokens }
+    })
+  }
+
+  // ---- Audit Logs ----
+
+  listAuditLogs(limit = 200): AuditLogEntry[] {
+    const list = this.data.auditLogs ?? []
+    return list.slice(0, Math.max(1, Math.min(MAX_AUDIT_LOGS, limit)))
+  }
+
+  async appendAuditLog(entry: {
+    action: AuditAction
+    actorUsername: string
+    targetUsername?: string
+    detail?: string
+    ip?: string
+    ok: boolean
+  }): Promise<AuditLogEntry> {
+    const record: AuditLogEntry = {
+      id: randomUUID(),
+      timestamp: Date.now(),
+      action: entry.action,
+      actorUsername: entry.actorUsername || 'anonymous',
+      ...(entry.targetUsername ? { targetUsername: entry.targetUsername } : {}),
+      ...(entry.detail ? { detail: entry.detail } : {}),
+      ...(entry.ip ? { ip: entry.ip } : {}),
+      ok: entry.ok,
+    }
+    const list = (this.data.auditLogs ??= [])
+    list.unshift(record)
+    if (list.length > MAX_AUDIT_LOGS) {
+      list.length = MAX_AUDIT_LOGS
+    }
+    await this.persist()
+    return record
   }
 
   /** 确保从插件配置中初始化首个管理员（幂等，仅在尚无任何管理员时触发） */

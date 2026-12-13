@@ -29,7 +29,10 @@ async function buildOverviewPayload(deps: AdminRoutesDeps) {
   const users = deps.store.listUsers().map((u) => ({
     ...toPublicUser(u),
     sessionCount: deps.store.listSessionIdsForUser(u.id).length,
-    usage: deps.store.getUsageSummary(u.id),
+    usage: {
+      ...deps.store.getUsageSummary(u.id),
+      trend: deps.store.getUsageTrend(14, u.id),
+    },
   }))
   const cfg = deps.getConfig()
   return {
@@ -42,6 +45,8 @@ async function buildOverviewPayload(deps: AdminRoutesDeps) {
       tenantWorkspaceRoot: cfg.tenantWorkspaceRoot,
     },
     loginPage: deps.store.getLoginPageConfig(),
+    usageTrend: deps.store.getUsageTrend(14),
+    auditLogs: deps.store.listAuditLogs(200),
     users,
     tools: deps.listTools(),
     models,
@@ -80,6 +85,13 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
         }
         await deps.store.setEnabledOverride(body.enabled)
         deps.onPolicyChanged()
+        await deps.store.appendAuditLog({
+          action: 'config_changed',
+          actorUsername: actor.username,
+          detail: body.enabled ? '启用多租户全局拦截' : '临时停用多租户全局拦截',
+          ip: req.socket?.remoteAddress,
+          ok: true,
+        })
         sendJson(res, 200, { ok: true, enabled: body.enabled })
       } catch (error) {
         sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '更新配置失败' })
@@ -92,6 +104,13 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
       try {
         const body = await readJsonBody<Partial<LoginPageConfig>>(req)
         const saved = await deps.store.setLoginPageConfig(body)
+        await deps.store.appendAuditLog({
+          action: 'login_page_updated',
+          actorUsername: actor.username,
+          detail: `更新登录页配置（主题：${saved.theme}）`,
+          ip: req.socket?.remoteAddress,
+          ok: true,
+        })
         sendJson(res, 200, { ok: true, loginPage: saved })
       } catch (error) {
         sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '保存登录页配置失败' })
@@ -106,6 +125,14 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
         const created = await deps.store.createUser(body)
         await deps.onUserCreated(created)
         deps.onPolicyChanged(created.id)
+        await deps.store.appendAuditLog({
+          action: 'user_created',
+          actorUsername: actor.username,
+          targetUsername: created.username,
+          detail: `创建${created.role === 'admin' ? '管理员' : '子用户'}（Shell: ${created.allowShell ? '开' : '关'}）`,
+          ip: req.socket?.remoteAddress,
+          ok: true,
+        })
         sendJson(res, 201, { ok: true, user: toPublicUser(created) })
       } catch (error) {
         sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '创建用户失败' })
@@ -123,6 +150,14 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
         try {
           const updated = await deps.store.revokeUserSessions(userId)
           deps.onUserRevoked(userId)
+          await deps.store.appendAuditLog({
+            action: 'user_revoked',
+            actorUsername: actor.username,
+            targetUsername: updated.username,
+            detail: '强制下线并吊销全部活跃会话',
+            ip: req.socket?.remoteAddress,
+            ok: true,
+          })
           sendJson(res, 200, { ok: true, user: toPublicUser(updated) })
         } catch (error) {
           sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '强制下线失败' })
@@ -139,6 +174,16 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
             deps.onUserRevoked(userId)
           }
           deps.onPolicyChanged(userId)
+          const changedFields = Object.keys(patch).filter((k) => k !== 'password')
+          if (patch.password) changedFields.push('password(已重置)')
+          await deps.store.appendAuditLog({
+            action: 'user_updated',
+            actorUsername: actor.username,
+            targetUsername: updated.username,
+            detail: `更新字段：${changedFields.join(', ') || '无'}`,
+            ip: req.socket?.remoteAddress,
+            ok: true,
+          })
           sendJson(res, 200, { ok: true, user: toPublicUser(updated) })
         } catch (error) {
           sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '更新用户失败' })
@@ -148,9 +193,18 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
 
       if (!isRevoke && req.method === 'DELETE') {
         try {
+          const target = deps.store.getUserById(userId)
           await deps.store.deleteUser(userId)
           deps.onUserRevoked(userId)
           deps.onPolicyChanged()
+          await deps.store.appendAuditLog({
+            action: 'user_deleted',
+            actorUsername: actor.username,
+            targetUsername: target?.username ?? userId,
+            detail: '删除成员账号',
+            ip: req.socket?.remoteAddress,
+            ok: true,
+          })
           sendJson(res, 200, { ok: true })
         } catch (error) {
           sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : '删除用户失败' })

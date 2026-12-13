@@ -4,6 +4,8 @@ export interface AccountSettingsCardProps {
     user?: ClientTenantUser | null;
     /** 可选附加说明文案 */
     description?: string;
+    /** 'inline' 用于原生通用设置分组内部（无嵌套边框）；'card' 用于独立卡片 */
+    variant?: 'card' | 'inline';
 }
 /**
  * 嵌入 DSH 原生设置页（通用设置 / 账号与多租户）的当前登录账号行组件，

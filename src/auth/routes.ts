@@ -173,6 +173,14 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
         if (deps.onUserCreated) {
           await deps.onUserCreated(user)
         }
+        await deps.store.appendAuditLog({
+          action: 'bootstrap',
+          actorUsername: user.username,
+          targetUsername: user.username,
+          detail: '初始化首位系统管理员',
+          ip: clientKey(req),
+          ok: true,
+        })
         const cfg = deps.getConfig()
         const token = encodeSessionCookie(user.id, user.tokenVersion, deps.store.getSigningSecret(), cfg.cookieMaxAgeDays)
         sendJson(
@@ -198,10 +206,24 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
         const user = deps.store.authenticate(body.username ?? '', body.password ?? '')
         if (!user) {
           recordFailure(key)
-          sendJson(res, 401, { ok: false, error: '用户名或密码错误，或账号已被禁用' })
+          await deps.store.appendAuditLog({
+            action: 'login_failed',
+            actorUsername: (body.username ?? '').trim() || 'unknown',
+            detail: '用户名或密码错误、账号已禁用或已过期',
+            ip: key,
+            ok: false,
+          })
+          sendJson(res, 401, { ok: false, error: '用户名或密码错误，或账号已被禁用/过期' })
           return
         }
         clearFailures(key)
+        await deps.store.appendAuditLog({
+          action: 'login_success',
+          actorUsername: user.username,
+          detail: 'Web 登录成功',
+          ip: key,
+          ok: true,
+        })
         const cfg = deps.getConfig()
         const token = encodeSessionCookie(user.id, user.tokenVersion, deps.store.getSigningSecret(), cfg.cookieMaxAgeDays)
         sendJson(
@@ -217,6 +239,16 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
     }
 
     if (subPath === '/logout' && req.method === 'POST') {
+      const current = deps.authenticateRequest(req)
+      if (current) {
+        await deps.store.appendAuditLog({
+          action: 'logout',
+          actorUsername: current.username,
+          detail: '主动退出登录',
+          ip: clientKey(req),
+          ok: true,
+        })
+      }
       sendJson(res, 200, { ok: true }, { 'set-cookie': formatClearCookie(deps.isSecure()) })
       return
     }
@@ -235,6 +267,14 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
         }
         const updated = await deps.store.updateUser(current.id, { password: body.newPassword ?? '' })
         deps.onUserRevoked(updated.id)
+        await deps.store.appendAuditLog({
+          action: 'change_password',
+          actorUsername: current.username,
+          targetUsername: current.username,
+          detail: '自助修改登录密码并吊销旧会话',
+          ip: clientKey(req),
+          ok: true,
+        })
         const cfg = deps.getConfig()
         const token = encodeSessionCookie(
           updated.id,
@@ -337,9 +377,23 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
         const user = deps.store.authenticate(username, password)
         if (!user) {
           recordFailure(key)
-          return fetchJsonResponse(401, { ok: false, error: '用户名或密码错误，或账号已被禁用' })
+          await deps.store.appendAuditLog({
+            action: 'login_failed',
+            actorUsername: username.trim() || 'unknown',
+            detail: 'Desktop 登录失败：凭证无效或账号已禁用/过期',
+            ip: 'desktop-local',
+            ok: false,
+          })
+          return fetchJsonResponse(401, { ok: false, error: '用户名或密码错误，或账号已被禁用/过期' })
         }
         clearFailures(key)
+        await deps.store.appendAuditLog({
+          action: 'login_success',
+          actorUsername: user.username,
+          detail: 'Desktop 登录成功',
+          ip: 'desktop-local',
+          ok: true,
+        })
         const cfg = deps.getConfig()
         const token = encodeSessionCookie(user.id, user.tokenVersion, deps.store.getSigningSecret(), cfg.cookieMaxAgeDays)
         deps.onDesktopSessionChange?.(token.value)

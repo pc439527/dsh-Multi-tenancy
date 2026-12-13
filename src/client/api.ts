@@ -13,6 +13,7 @@ export interface ClientTenantUser {
   allowShell: boolean
   workspaceId?: string
   workspaceDir?: string
+  expiresAt?: number
   quota: {
     dailyRequests: number
     dailyTokens: number
@@ -22,7 +23,19 @@ export interface ClientTenantUser {
   usage?: {
     daily: { requests: number; inputTokens: number; outputTokens: number; totalTokens: number }
     monthlyTokens: number
+    trend?: Array<{ date: string; requests: number; totalTokens: number }>
   }
+}
+
+export interface ClientAuditLogEntry {
+  id: string
+  timestamp: number
+  action: string
+  actorUsername: string
+  targetUsername?: string
+  detail?: string
+  ip?: string
+  ok: boolean
 }
 
 export type LoginPageTheme = 'obsidian' | 'minimal-light' | 'auto'
@@ -46,6 +59,8 @@ export interface AdminOverviewPayload {
     tenantWorkspaceRoot: string
   }
   loginPage: LoginPageConfig
+  usageTrend?: Array<{ date: string; requests: number; totalTokens: number }>
+  auditLogs?: ClientAuditLogEntry[]
   users: ClientTenantUser[]
   tools: Array<{ name: string; description: string; category: string; highRisk: boolean }>
   models: Array<{ id: string; provider: string; model: string; label: string }>
@@ -353,6 +368,7 @@ export async function createTenantUser(input: {
   allowedPlugins: string[]
   allowedTools: string[]
   deniedTools: string[]
+  expiresAt?: number | null
   quota: { dailyRequests: number; dailyTokens: number; monthlyTokens: number }
 }): Promise<ClientTenantUser> {
   const mode = await resolveTransport()
@@ -390,6 +406,7 @@ export async function updateTenantUser(
     allowedPlugins: string[]
     allowedTools: string[]
     deniedTools: string[]
+    expiresAt?: number | null
     quota: { dailyRequests: number; dailyTokens: number; monthlyTokens: number }
   }>,
 ): Promise<ClientTenantUser> {

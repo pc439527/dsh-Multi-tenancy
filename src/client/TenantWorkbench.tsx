@@ -16,10 +16,74 @@ import {
   type AuthStatusPayload,
   type ClientTenantUser,
 } from './api.ts'
+import { AuditLogsTab } from './AuditLogsTab.tsx'
 import { LoginPageSettingsTab } from './LoginPageSettingsTab.tsx'
 import styles from './styles.module.css'
+import { UsageTrendChart } from './UsageTrendChart.tsx'
 
-type WorkbenchTab = 'users' | 'permissions' | 'quotas' | 'plugins' | 'login-page'
+type WorkbenchTab = 'users' | 'permissions' | 'quotas' | 'plugins' | 'login-page' | 'audit'
+
+interface RowMenuState {
+  user: ClientTenantUser
+  top: number
+  right: number
+}
+
+interface PermissionTemplate {
+  id: string
+  label: string
+  role: 'admin' | 'user'
+  allowShell: boolean
+  denyHighRisk: boolean
+  dailyRequests: number
+  dailyTokens: number
+  monthlyTokens: number
+  expireDays?: number
+}
+
+const PERMISSION_TEMPLATES: PermissionTemplate[] = [
+  {
+    id: 'readonly-qa',
+    label: '仅问答（安全只读）',
+    role: 'user',
+    allowShell: false,
+    denyHighRisk: true,
+    dailyRequests: 200,
+    dailyTokens: 500_000,
+    monthlyTokens: 5_000_000,
+  },
+  {
+    id: 'dev-member',
+    label: '研发成员（含 Shell）',
+    role: 'user',
+    allowShell: true,
+    denyHighRisk: false,
+    dailyRequests: 0,
+    dailyTokens: 0,
+    monthlyTokens: 0,
+  },
+  {
+    id: 'temp-trial',
+    label: '临时试用（7 天）',
+    role: 'user',
+    allowShell: false,
+    denyHighRisk: true,
+    dailyRequests: 50,
+    dailyTokens: 200_000,
+    monthlyTokens: 1_000_000,
+    expireDays: 7,
+  },
+  {
+    id: 'sys-admin',
+    label: '系统管理员',
+    role: 'admin',
+    allowShell: true,
+    denyHighRisk: false,
+    dailyRequests: 0,
+    dailyTokens: 0,
+    monthlyTokens: 0,
+  },
+]
 
 function formatNumber(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0'
@@ -47,6 +111,49 @@ function parseListInput(raw: string): string[] {
     .filter(Boolean)
 }
 
+/** 保留路径尾部关键目录（如 .../tenants/alice），避免公共前缀占满列宽 */
+function formatTailPath(raw?: string): string {
+  if (!raw) return '默认隔离目录'
+  const normalized = raw.replaceAll('\\', '/')
+  const parts = normalized.split('/').filter(Boolean)
+  if (parts.length <= 2) return normalized
+  return `…/${parts.slice(-2).join('/')}`
+}
+
+function toDateInputValue(ts?: number): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return ''
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function fromDateInputValue(val: string): number | null {
+  const trimmed = val.trim()
+  if (!trimmed) return null
+  const [y, m, d] = trimmed.split('-').map(Number)
+  if (!y || !m || !d) return null
+  return new Date(y, m - 1, d, 23, 59, 59, 999).getTime()
+}
+
+function daysFromNowDateInput(days: number): string {
+  return toDateInputValue(Date.now() + days * 24 * 60 * 60 * 1000)
+}
+
+function getExpiryMeta(expiresAt?: number): { label: string; kind: 'none' | 'expired' | 'warn' | 'ok' } {
+  if (!expiresAt || !Number.isFinite(expiresAt) || expiresAt <= 0) {
+    return { label: '永久', kind: 'none' }
+  }
+  const diffMs = expiresAt - Date.now()
+  if (diffMs <= 0) {
+    return { label: '已过期', kind: 'expired' }
+  }
+  const days = Math.ceil(diffMs / (24 * 60 * 60 * 1000))
+  if (days <= 7) {
+    return { label: `剩 ${days} 天`, kind: 'warn' }
+  }
+  return { label: `${toDateInputValue(expiresAt)} 止`, kind: 'ok' }
+}
+
 export function TenantWorkbench() {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('users')
   const [authStatus, setAuthStatus] = useState<AuthStatusPayload | null>(null)
@@ -62,11 +169,11 @@ export function TenantWorkbench() {
   const [initPassword, setInitPassword] = useState('')
   const [initConfirm, setInitConfirm] = useState('')
 
-  // 用户列表筛选与行内更多菜单
+  // 用户列表筛选与固定定位的行内更多菜单
   const [searchQuery, setSearchQuery] = useState('')
   const [roleFilter, setRoleFilter] = useState<'all' | 'admin' | 'user'>('all')
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled'>('all')
-  const [openMenuUserId, setOpenMenuUserId] = useState<string | null>(null)
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled' | 'expired'>('all')
+  const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null)
 
   // 工具与模型筛选
   const [toolSearch, setToolSearch] = useState('')
@@ -80,9 +187,11 @@ export function TenantWorkbench() {
   const [newPassword, setNewPassword] = useState('')
   const [newRole, setNewRole] = useState<'user' | 'admin'>('user')
   const [newAllowShell, setNewAllowShell] = useState(false)
+  const [newDeniedTools, setNewDeniedTools] = useState<string[]>([])
   const [newDailyReq, setNewDailyReq] = useState('0')
   const [newDailyTok, setNewDailyTok] = useState('0')
   const [newMonthlyTok, setNewMonthlyTok] = useState('0')
+  const [newExpiresDate, setNewExpiresDate] = useState('')
 
   // 重置密码弹窗
   const [resetPwdUser, setResetPwdUser] = useState<ClientTenantUser | null>(null)
@@ -95,6 +204,7 @@ export function TenantWorkbench() {
   // 选中用户的草稿编辑态
   const [draftRole, setDraftRole] = useState<'admin' | 'user'>('user')
   const [draftAllowShell, setDraftAllowShell] = useState(false)
+  const [draftExpiresDate, setDraftExpiresDate] = useState('')
   const [draftDeniedTools, setDraftDeniedTools] = useState<string[]>([])
   const [draftAllowedToolsText, setDraftAllowedToolsText] = useState('')
   const [draftModels, setDraftModels] = useState<string[]>([])
@@ -109,6 +219,7 @@ export function TenantWorkbench() {
       if (!u) return
       setDraftRole(u.role)
       setDraftAllowShell(u.allowShell)
+      setDraftExpiresDate(toDateInputValue(u.expiresAt))
       setDraftDeniedTools([...u.deniedTools])
       setDraftAllowedToolsText(u.allowedTools.join('\n'))
       setDraftModels([...u.allowedModels])
@@ -163,17 +274,28 @@ export function TenantWorkbench() {
     }
   }, [load])
 
-  // 点击空白处关闭行内操作菜单
+  // 点击空白处、滚动或缩放窗口时关闭固定定位的行内菜单
   useEffect(() => {
-    if (!openMenuUserId) return
-    const onDocClick = () => setOpenMenuUserId(null)
-    window.addEventListener('click', onDocClick)
-    return () => window.removeEventListener('click', onDocClick)
-  }, [openMenuUserId])
+    if (!rowMenu) return
+    const close = () => setRowMenu(null)
+    window.addEventListener('click', close)
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      window.removeEventListener('click', close)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [rowMenu])
 
   const installedPluginIds = useMemo(
     () => new Set((overview?.plugins ?? []).map((p) => p.id)),
     [overview?.plugins],
+  )
+
+  const highRiskToolNames = useMemo(
+    () => (overview?.tools ?? []).filter((t) => t.highRisk).map((t) => t.name),
+    [overview?.tools],
   )
 
   const selectedUser = useMemo(
@@ -193,12 +315,60 @@ export function TenantWorkbench() {
     setActiveTab(tab)
   }
 
+  const openRowDropdown = (e: React.MouseEvent<HTMLButtonElement>, user: ClientTenantUser) => {
+    e.stopPropagation()
+    if (rowMenu?.user.id === user.id) {
+      setRowMenu(null)
+      return
+    }
+    const rect = e.currentTarget.getBoundingClientRect()
+    const menuHeight = 166
+    const openUp = rect.bottom + menuHeight + 12 > window.innerHeight
+    const top = openUp ? Math.max(8, rect.top - menuHeight - 4) : rect.bottom + 4
+    const right = Math.max(8, window.innerWidth - rect.right)
+    setRowMenu({ user, top, right })
+  }
+
+  const handleCopyPath = async (path?: string) => {
+    if (!path) return
+    try {
+      await navigator.clipboard.writeText(path)
+      setError(null)
+      setNotice(`已复制工作区路径：${path}`)
+    } catch {
+      setNotice(`工作区路径：${path}`)
+    }
+  }
+
+  const applyTemplateToCreate = (tpl: PermissionTemplate) => {
+    setNewRole(tpl.role)
+    setNewAllowShell(tpl.allowShell)
+    setNewDeniedTools(tpl.denyHighRisk ? [...highRiskToolNames] : [])
+    setNewDailyReq(String(tpl.dailyRequests))
+    setNewDailyTok(String(tpl.dailyTokens))
+    setNewMonthlyTok(String(tpl.monthlyTokens))
+    setNewExpiresDate(tpl.expireDays ? daysFromNowDateInput(tpl.expireDays) : '')
+  }
+
+  const applyTemplateToDraft = (tpl: PermissionTemplate) => {
+    setDraftRole(tpl.role)
+    setDraftAllowShell(tpl.allowShell)
+    setDraftDeniedTools(tpl.denyHighRisk ? [...highRiskToolNames] : [])
+    setDraftDailyReq(String(tpl.dailyRequests))
+    setDraftDailyTok(String(tpl.dailyTokens))
+    setDraftMonthlyTok(String(tpl.monthlyTokens))
+    setDraftExpiresDate(tpl.expireDays ? daysFromNowDateInput(tpl.expireDays) : '')
+    setNotice(`已套用「${tpl.label}」模板（记得点击右上角保存生效）`)
+  }
+
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return (overview?.users ?? []).filter((u) => {
+      const expired = getExpiryMeta(u.expiresAt).kind === 'expired'
       if (roleFilter !== 'all' && u.role !== roleFilter) return false
-      if (statusFilter === 'active' && u.disabled) return false
+      if (statusFilter === 'active' && (u.disabled || expired)) return false
       if (statusFilter === 'disabled' && !u.disabled) return false
+      if (statusFilter === 'expired' && !expired) return false
       if (!q) return true
       return (
         u.username.toLowerCase().includes(q) ||
@@ -260,7 +430,7 @@ export function TenantWorkbench() {
 
   const stats = useMemo(() => {
     const users = overview?.users ?? []
-    const activeCount = users.filter((u) => !u.disabled).length
+    const activeCount = users.filter((u) => !u.disabled && getExpiryMeta(u.expiresAt).kind !== 'expired').length
     const adminCount = users.filter((u) => u.role === 'admin').length
     const todayRequests = users.reduce((sum, u) => sum + (u.usage?.daily.requests ?? 0), 0)
     const todayTokens = users.reduce((sum, u) => sum + (u.usage?.daily.totalTokens ?? 0), 0)
@@ -360,7 +530,8 @@ export function TenantWorkbench() {
         allowedModels: [],
         allowedPlugins: [],
         allowedTools: [],
-        deniedTools: [],
+        deniedTools: newDeniedTools,
+        expiresAt: fromDateInputValue(newExpiresDate),
         quota: {
           dailyRequests: Math.max(0, Number(newDailyReq) || 0),
           dailyTokens: Math.max(0, Number(newDailyTok) || 0),
@@ -373,9 +544,11 @@ export function TenantWorkbench() {
       setNewPassword('')
       setNewRole('user')
       setNewAllowShell(false)
+      setNewDeniedTools([])
       setNewDailyReq('0')
       setNewDailyTok('0')
       setNewMonthlyTok('0')
+      setNewExpiresDate('')
       setSelectedUserId(created.id)
       setNotice(`用户 ${created.displayName} (${created.username}) 创建成功，已自动初始化隔离工作区`)
       await load()
@@ -414,10 +587,16 @@ export function TenantWorkbench() {
       await updateTenantUser(selectedUser.id, {
         role: draftRole,
         allowShell: draftAllowShell,
+        expiresAt: fromDateInputValue(draftExpiresDate),
         deniedTools: draftDeniedTools,
         allowedTools: parseListInput(draftAllowedToolsText),
+        quota: {
+          dailyRequests: Math.max(0, Number(draftDailyReq) || 0),
+          dailyTokens: Math.max(0, Number(draftDailyTok) || 0),
+          monthlyTokens: Math.max(0, Number(draftMonthlyTok) || 0),
+        },
       })
-      setNotice(`已保存 ${selectedUser.displayName} 的角色与工具权限`)
+      setNotice(`已保存 ${selectedUser.displayName} 的角色、有效期与工具权限`)
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存权限失败')
@@ -591,6 +770,7 @@ export function TenantWorkbench() {
   // 普通子用户视图：只读展示自己的配额与授权范围
   if (authStatus.user?.role !== 'admin') {
     const me = authStatus.user
+    const exp = getExpiryMeta(me?.expiresAt)
     return (
       <div className={styles.workbench}>
         <div className={styles.wbHeader}>
@@ -601,7 +781,9 @@ export function TenantWorkbench() {
             <div className={styles.wbStatCard}>
               <span className={styles.wbStatLabel}>当前账号</span>
               <span className={styles.wbStatValue}>{me?.displayName}</span>
-              <span className={styles.wbStatSub}>{me?.username} · 普通子用户</span>
+              <span className={styles.wbStatSub}>
+                {me?.username} · 有效期：{exp.label}
+              </span>
             </div>
             <div className={styles.wbStatCard}>
               <span className={styles.wbStatLabel}>本地 Shell 权限</span>
@@ -632,7 +814,7 @@ export function TenantWorkbench() {
               <p className={styles.mono} style={{ margin: '6px 0 0', wordBreak: 'break-all' }}>{me.workspaceDir}</p>
             </div>
           )}
-          <p className={styles.subtitle}>提示：如需修改密码或退出登录，请点击左下角「设置 → 通用」。</p>
+          <p className={styles.subtitle}>提示：如需修改密码或退出登录，请点击左下角「更多 → 设置 → 通用设置」。</p>
         </div>
       </div>
     )
@@ -697,6 +879,7 @@ export function TenantWorkbench() {
                 ['quotas', 'API 与额度'],
                 ['plugins', '插件开放范围'],
                 ['login-page', '登录页配置'],
+                ['audit', '安全审计'],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -752,7 +935,7 @@ export function TenantWorkbench() {
         {error && <div className={styles.bannerError}>{error}</div>}
         {notice && <div className={styles.bannerOk}>{notice}</div>}
 
-        {/* ===== 页签 1：用户管理（仅此页签展示 KPI 概览条） ===== */}
+        {/* ===== 页签 1：用户管理 ===== */}
         {activeTab === 'users' && (
           <>
             <div className={styles.wbStats}>
@@ -760,7 +943,7 @@ export function TenantWorkbench() {
                 <span className={styles.wbStatLabel}>账号总数</span>
                 <span className={styles.wbStatValue}>{stats.totalUsers}</span>
                 <span className={styles.wbStatSub}>
-                  启用 {stats.activeCount} · 管理员 {stats.adminCount} · 子用户 {stats.normalCount}
+                  有效 {stats.activeCount} · 管理员 {stats.adminCount} · 子用户 {stats.normalCount}
                 </span>
               </div>
               <div className={styles.wbStatCard}>
@@ -778,9 +961,13 @@ export function TenantWorkbench() {
                 <span className={styles.wbStatValue}>
                   {stats.modelCount} 模型 · {stats.pluginCount} 插件
                 </span>
-                <span className={styles.wbStatSub}>支持按成员独立配置白名单</span>
+                <span className={styles.wbStatSub}>支持模板快速分配与独立白名单</span>
               </div>
             </div>
+
+            {overview?.usageTrend && overview.usageTrend.length > 0 && (
+              <UsageTrendChart title="全员用量趋势" series={overview.usageTrend} />
+            )}
 
             <div className={styles.card}>
               <div className={styles.wbToolbar} style={{ marginBottom: 14 }}>
@@ -800,11 +987,12 @@ export function TenantWorkbench() {
                     className={styles.select}
                     style={{ height: 30, fontSize: 12 }}
                     value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'disabled')}
+                    onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'disabled' | 'expired')}
                   >
                     <option value="all">全部状态</option>
                     <option value="active">正常</option>
                     <option value="disabled">已禁用</option>
+                    <option value="expired">已过期</option>
                   </select>
                 </div>
                 <input
@@ -828,148 +1016,111 @@ export function TenantWorkbench() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredUsers.map((u) => (
-                      <tr key={u.id}>
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                            <span className={styles.wbAvatar}>
-                              {(u.displayName || u.username).slice(0, 1).toUpperCase()}
-                            </span>
-                            <div>
-                              <div style={{ fontWeight: 600 }}>{u.displayName}</div>
-                              <div className={styles.subtitle}>
-                                {u.username} · {u.sessionCount ?? 0} 会话
+                    {filteredUsers.map((u) => {
+                      const exp = getExpiryMeta(u.expiresAt)
+                      return (
+                        <tr key={u.id}>
+                          <td>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                              <span className={styles.wbAvatar}>
+                                {(u.displayName || u.username).slice(0, 1).toUpperCase()}
+                              </span>
+                              <div>
+                                <div style={{ fontWeight: 600 }}>{u.displayName}</div>
+                                <div className={styles.subtitle}>
+                                  {u.username} · {u.sessionCount ?? 0} 会话
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        </td>
-                        <td>
-                          <div className={styles.chipRow}>
-                            <span className={`${styles.badge} ${u.role === 'admin' ? '' : styles.badgeMuted}`}>
-                              {u.role === 'admin' ? '管理员' : '子用户'}
-                            </span>
-                            {u.disabled ? (
-                              <span className={`${styles.badge} ${styles.badgeDanger}`}>已禁用</span>
-                            ) : (
-                              <span className={`${styles.badge} ${styles.badgeSuccess}`}>正常</span>
-                            )}
-                          </div>
-                        </td>
-                        <td>
-                          <div
-                            className={`${styles.mono} ${styles.ellipsis}`}
-                            style={{ maxWidth: 210 }}
-                            title={u.workspaceDir || '默认隔离目录'}
-                          >
-                            {u.workspaceDir || '默认隔离目录'}
-                          </div>
-                        </td>
-                        <td>
-                          <div className={styles.chipRow}>
-                            <span className={styles.miniChip}>
-                              <span className={`${styles.dot} ${u.allowShell ? styles.dotWarn : styles.dotMuted}`} />
-                              Shell {u.allowShell ? '开' : '关'}
-                            </span>
-                            <span className={styles.miniChip}>
-                              模型 {u.allowedModels.length === 0 ? '全部' : u.allowedModels.length}
-                            </span>
-                            <span className={styles.miniChip}>
-                              插件 {u.allowedPlugins.length === 0 ? '默认' : u.allowedPlugins.length}
-                            </span>
-                          </div>
-                        </td>
-                        <td style={{ fontVariantNumeric: 'tabular-nums' }}>
-                          <div>
-                            {u.usage ? `${u.usage.daily.requests} 次 / ${formatNumber(u.usage.daily.totalTokens)}` : '0 次 / 0'}
-                          </div>
-                          <div className={styles.subtitle}>月 {formatNumber(u.usage?.monthlyTokens ?? 0)}</div>
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <div className={styles.btnRow} style={{ justifyContent: 'flex-end', gap: 4 }}>
+                          </td>
+                          <td>
+                            <div className={styles.chipRow}>
+                              <span className={`${styles.badge} ${u.role === 'admin' ? '' : styles.badgeMuted}`}>
+                                {u.role === 'admin' ? '管理员' : '子用户'}
+                              </span>
+                              {u.disabled ? (
+                                <span className={`${styles.badge} ${styles.badgeDanger}`}>已禁用</span>
+                              ) : exp.kind === 'expired' ? (
+                                <span className={`${styles.badge} ${styles.badgeDanger}`}>已过期</span>
+                              ) : (
+                                <span className={`${styles.badge} ${styles.badgeSuccess}`}>正常</span>
+                              )}
+                              {exp.kind === 'warn' && (
+                                <span className={`${styles.badge} ${styles.badgeWarn}`}>{exp.label}</span>
+                              )}
+                              {exp.kind === 'ok' && (
+                                <span className={`${styles.badge} ${styles.badgeMuted}`}>{exp.label}</span>
+                              )}
+                            </div>
+                          </td>
+                          <td>
                             <button
                               type="button"
-                              className={`${styles.btn} ${styles.btnGhost}`}
-                              onClick={() => jumpToUserTab(u, 'permissions')}
+                              className={styles.pathBtn}
+                              title={u.workspaceDir ? `${u.workspaceDir}（点击复制）` : '默认隔离目录'}
+                              onClick={() => void handleCopyPath(u.workspaceDir)}
                             >
-                              权限
+                              <span className={`${styles.mono} ${styles.ellipsis}`}>
+                                {formatTailPath(u.workspaceDir)}
+                              </span>
                             </button>
-                            <button
-                              type="button"
-                              className={`${styles.btn} ${styles.btnGhost}`}
-                              onClick={() => jumpToUserTab(u, 'quotas')}
-                            >
-                              额度
-                            </button>
-                            <button
-                              type="button"
-                              className={`${styles.btn} ${styles.btnGhost}`}
-                              onClick={() => jumpToUserTab(u, 'plugins')}
-                            >
-                              插件
-                            </button>
-                            <div className={styles.menuWrap}>
+                          </td>
+                          <td>
+                            <div className={styles.chipRow}>
+                              <span className={styles.miniChip}>
+                                <span className={`${styles.dot} ${u.allowShell ? styles.dotWarn : styles.dotMuted}`} />
+                                Shell {u.allowShell ? '开' : '关'}
+                              </span>
+                              <span className={styles.miniChip}>
+                                模型 {u.allowedModels.length === 0 ? '全部' : u.allowedModels.length}
+                              </span>
+                              <span className={styles.miniChip}>
+                                插件 {u.allowedPlugins.length === 0 ? '默认' : u.allowedPlugins.length}
+                              </span>
+                            </div>
+                          </td>
+                          <td style={{ fontVariantNumeric: 'tabular-nums' }}>
+                            <div>
+                              {u.usage ? `${u.usage.daily.requests} 次 / ${formatNumber(u.usage.daily.totalTokens)}` : '0 次 / 0'}
+                            </div>
+                            <div className={styles.subtitle}>月 {formatNumber(u.usage?.monthlyTokens ?? 0)}</div>
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            <div className={styles.btnRow} style={{ justifyContent: 'flex-end', gap: 4 }}>
+                              <button
+                                type="button"
+                                className={`${styles.btn} ${styles.btnGhost}`}
+                                onClick={() => jumpToUserTab(u, 'permissions')}
+                              >
+                                权限
+                              </button>
+                              <button
+                                type="button"
+                                className={`${styles.btn} ${styles.btnGhost}`}
+                                onClick={() => jumpToUserTab(u, 'quotas')}
+                              >
+                                额度
+                              </button>
+                              <button
+                                type="button"
+                                className={`${styles.btn} ${styles.btnGhost}`}
+                                onClick={() => jumpToUserTab(u, 'plugins')}
+                              >
+                                插件
+                              </button>
                               <button
                                 type="button"
                                 className={`${styles.btn} ${styles.btnGhost}`}
                                 aria-label="更多操作"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setOpenMenuUserId((prev) => (prev === u.id ? null : u.id))
-                                }}
+                                onClick={(e) => openRowDropdown(e, u)}
                               >
                                 ⋯
                               </button>
-                              {openMenuUserId === u.id && (
-                                <div className={styles.menuDropdown} onClick={(e) => e.stopPropagation()}>
-                                  <button
-                                    type="button"
-                                    className={styles.menuItem}
-                                    onClick={() => {
-                                      setOpenMenuUserId(null)
-                                      setResetPwdUser(u)
-                                      setResetPwdValue('')
-                                    }}
-                                  >
-                                    重置密码
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={styles.menuItem}
-                                    onClick={() => {
-                                      setOpenMenuUserId(null)
-                                      void handleRevoke(u)
-                                    }}
-                                  >
-                                    强制下线
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={styles.menuItem}
-                                    onClick={() => {
-                                      setOpenMenuUserId(null)
-                                      void handleToggleDisable(u)
-                                    }}
-                                  >
-                                    {u.disabled ? '重新启用' : '禁用账号'}
-                                  </button>
-                                  <div className={styles.menuDivider} />
-                                  <button
-                                    type="button"
-                                    className={`${styles.menuItem} ${styles.menuItemDanger}`}
-                                    onClick={() => {
-                                      setOpenMenuUserId(null)
-                                      void handleDelete(u)
-                                    }}
-                                  >
-                                    删除用户
-                                  </button>
-                                </div>
-                              )}
                             </div>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                        </tr>
+                      )
+                    })}
                     {filteredUsers.length === 0 && (
                       <tr>
                         <td colSpan={6} style={{ textAlign: 'center', padding: 28, opacity: 0.6 }}>
@@ -995,7 +1146,7 @@ export function TenantWorkbench() {
                     <h3 className={styles.title}>
                       {selectedUser.displayName} ({selectedUser.username}) · 权限与工具管控
                     </h3>
-                    <p className={styles.subtitle}>控制成员角色、本地终端高危权限以及具体工具的黑白名单。</p>
+                    <p className={styles.subtitle}>控制成员角色、账号有效期、本地终端权限以及具体工具黑白名单。</p>
                   </div>
                   <button
                     type="button"
@@ -1005,6 +1156,22 @@ export function TenantWorkbench() {
                   >
                     {submitting ? '保存中…' : '保存权限配置'}
                   </button>
+                </div>
+
+                {/* 一键套用权限模板 */}
+                <div className={styles.templateBar}>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>快捷权限模板：</span>
+                  {PERMISSION_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      className={styles.btn}
+                      style={{ height: 26, fontSize: 11.5 }}
+                      onClick={() => applyTemplateToDraft(tpl)}
+                    >
+                      {tpl.label}
+                    </button>
+                  ))}
                 </div>
 
                 <div className={styles.gridTwo}>
@@ -1020,25 +1187,47 @@ export function TenantWorkbench() {
                     </select>
                   </div>
                   <div className={styles.field}>
-                    <label>本地 Shell / Terminal 权限</label>
-                    <div
-                      className={styles.switchRow}
-                      role="switch"
-                      aria-checked={draftAllowShell}
-                      tabIndex={0}
-                      onClick={() => setDraftAllowShell((v) => !v)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          setDraftAllowShell((v) => !v)
-                        }
-                      }}
-                    >
-                      <span style={{ fontSize: 12.5 }}>允许使用 bash / pwsh / terminal 等高危终端</span>
-                      <span className={`${styles.switchTrack} ${draftAllowShell ? styles.switchTrackOn : ''}`}>
-                        <span className={`${styles.switchThumb} ${draftAllowShell ? styles.switchThumbOn : ''}`} />
-                      </span>
+                    <label>账号有效期（留空表示永久有效）</label>
+                    <div className={styles.btnRow} style={{ flexWrap: 'nowrap' }}>
+                      <input
+                        className={styles.input}
+                        style={{ flex: 1 }}
+                        type="date"
+                        value={draftExpiresDate}
+                        onChange={(e) => setDraftExpiresDate(e.target.value)}
+                      />
+                      <button type="button" className={styles.btn} onClick={() => setDraftExpiresDate('')}>
+                        永久
+                      </button>
+                      <button type="button" className={styles.btn} onClick={() => setDraftExpiresDate(daysFromNowDateInput(7))}>
+                        7天
+                      </button>
+                      <button type="button" className={styles.btn} onClick={() => setDraftExpiresDate(daysFromNowDateInput(30))}>
+                        30天
+                      </button>
                     </div>
+                  </div>
+                </div>
+
+                <div className={styles.field}>
+                  <label>本地 Shell / Terminal 权限</label>
+                  <div
+                    className={styles.switchRow}
+                    role="switch"
+                    aria-checked={draftAllowShell}
+                    tabIndex={0}
+                    onClick={() => setDraftAllowShell((v) => !v)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setDraftAllowShell((v) => !v)
+                      }
+                    }}
+                  >
+                    <span style={{ fontSize: 12.5 }}>允许使用 bash / pwsh / terminal 等高危终端工具</span>
+                    <span className={`${styles.switchTrack} ${draftAllowShell ? styles.switchTrackOn : ''}`}>
+                      <span className={`${styles.switchThumb} ${draftAllowShell ? styles.switchThumbOn : ''}`} />
+                    </span>
                   </div>
                 </div>
 
@@ -1067,11 +1256,7 @@ export function TenantWorkbench() {
                       <button
                         type="button"
                         className={styles.btn}
-                        onClick={() =>
-                          setDraftDeniedTools(
-                            (overview?.tools ?? []).filter((t) => t.highRisk).map((t) => t.name),
-                          )
-                        }
+                        onClick={() => setDraftDeniedTools([...highRiskToolNames])}
                       >
                         一键禁用高危
                       </button>
@@ -1250,6 +1435,14 @@ export function TenantWorkbench() {
                     </div>
                   </div>
                 </div>
+
+                {/* 单成员 14 天用量趋势 */}
+                {selectedUser.usage?.trend && selectedUser.usage.trend.length > 0 && (
+                  <UsageTrendChart
+                    title={`${selectedUser.displayName} 近期消耗趋势`}
+                    series={selectedUser.usage.trend}
+                  />
+                )}
 
                 {/* 模型白名单 */}
                 <div className={styles.wbSection}>
@@ -1451,7 +1644,66 @@ export function TenantWorkbench() {
             }}
           />
         )}
+
+        {/* ===== 页签 6：安全审计日志 ===== */}
+        {activeTab === 'audit' && <AuditLogsTab logs={overview?.auditLogs ?? []} />}
       </div>
+
+      {/* 固定定位的行内更多操作菜单（避免被 tableWrap 裁剪） */}
+      {rowMenu && (
+        <div
+          className={styles.menuDropdownFixed}
+          style={{ top: rowMenu.top, right: rowMenu.right }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className={styles.menuItem}
+            onClick={() => {
+              const target = rowMenu.user
+              setRowMenu(null)
+              setResetPwdUser(target)
+              setResetPwdValue('')
+            }}
+          >
+            重置密码
+          </button>
+          <button
+            type="button"
+            className={styles.menuItem}
+            onClick={() => {
+              const target = rowMenu.user
+              setRowMenu(null)
+              void handleRevoke(target)
+            }}
+          >
+            强制下线
+          </button>
+          <button
+            type="button"
+            className={styles.menuItem}
+            onClick={() => {
+              const target = rowMenu.user
+              setRowMenu(null)
+              void handleToggleDisable(target)
+            }}
+          >
+            {rowMenu.user.disabled ? '重新启用' : '禁用账号'}
+          </button>
+          <div className={styles.menuDivider} />
+          <button
+            type="button"
+            className={`${styles.menuItem} ${styles.menuItemDanger}`}
+            onClick={() => {
+              const target = rowMenu.user
+              setRowMenu(null)
+              void handleDelete(target)
+            }}
+          >
+            删除用户
+          </button>
+        </div>
+      )}
 
       {/* 新增用户弹窗 */}
       {showCreateModal && (
@@ -1463,7 +1715,23 @@ export function TenantWorkbench() {
                 关闭
               </button>
             </div>
-            <p className={styles.subtitle}>普通子用户默认禁用本地 Shell 工具，并自动创建独立隔离工作区目录。</p>
+            <p className={styles.subtitle}>支持一键套用权限模板，普通子用户默认分配独立隔离工作区。</p>
+
+            <div className={styles.templateBar}>
+              <span style={{ fontSize: 11.5, fontWeight: 600 }}>套用模板：</span>
+              {PERMISSION_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  className={styles.btn}
+                  style={{ height: 24, fontSize: 11 }}
+                  onClick={() => applyTemplateToCreate(tpl)}
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
+
             <div className={styles.gridTwo}>
               <div className={styles.field}>
                 <label>用户名 *</label>
@@ -1495,6 +1763,10 @@ export function TenantWorkbench() {
               <div className={styles.field}>
                 <label>每月 Token 上限 (0=不限)</label>
                 <input className={styles.input} type="number" min={0} value={newMonthlyTok} onChange={(e) => setNewMonthlyTok(e.target.value)} />
+              </div>
+              <div className={styles.field}>
+                <label>账号有效期（留空永久）</label>
+                <input className={styles.input} type="date" value={newExpiresDate} onChange={(e) => setNewExpiresDate(e.target.value)} />
               </div>
             </div>
             <label className={styles.checkItem}>

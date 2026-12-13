@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isPluginAllowedForUser } from '../access/policy.ts'
 import type { MultiTenancyConfig } from '../config.ts'
 import type { TenantStore } from '../store/tenant-store.ts'
-import { toPublicUser, type TenantPrincipal, type TenantUser } from '../store/types.ts'
+import { isUserExpired, toPublicUser, type TenantPrincipal, type TenantUser } from '../store/types.ts'
 import { decodeSessionCookie, extractCookie } from './cookie.ts'
 
 export interface PeerLike {
@@ -69,7 +69,7 @@ export class TenantConnectionGuard {
     const payload = decodeSessionCookie(rawToken, this.store.getSigningSecret())
     if (!payload) return undefined
     const user = this.store.getUserById(payload.uid)
-    if (!user || user.disabled) return undefined
+    if (!user || user.disabled || isUserExpired(user)) return undefined
     if (user.tokenVersion !== payload.tv) return undefined
     return user
   }

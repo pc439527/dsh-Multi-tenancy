@@ -1,4 +1,4 @@
-import { type LoginPageConfig, type TenantRole, type TenantUser, type UsageBucket, type UserQuota } from './types.ts';
+import { type AuditAction, type AuditLogEntry, type LoginPageConfig, type TenantRole, type TenantUser, type UsageBucket, type UsageTrendPoint, type UserQuota } from './types.ts';
 export interface CreateUserInput {
     username: string;
     password: string;
@@ -12,6 +12,7 @@ export interface CreateUserInput {
     allowShell?: boolean;
     workspaceId?: string;
     workspaceDir?: string;
+    expiresAt?: number | null;
     quota?: Partial<UserQuota>;
 }
 export interface UpdateUserInput {
@@ -27,6 +28,7 @@ export interface UpdateUserInput {
     allowShell?: boolean;
     workspaceId?: string;
     workspaceDir?: string;
+    expiresAt?: number | null;
     quota?: Partial<UserQuota>;
 }
 export declare class TenantStore {
@@ -63,6 +65,16 @@ export declare class TenantStore {
         monthlyTokens: number;
     };
     recordUsage(userId: string, inputTokens: number, outputTokens: number, now?: Date): Promise<void>;
+    getUsageTrend(days?: number, userId?: string, now?: Date): UsageTrendPoint[];
+    listAuditLogs(limit?: number): AuditLogEntry[];
+    appendAuditLog(entry: {
+        action: AuditAction;
+        actorUsername: string;
+        targetUsername?: string;
+        detail?: string;
+        ip?: string;
+        ok: boolean;
+    }): Promise<AuditLogEntry>;
     /** 确保从插件配置中初始化首个管理员（幂等，仅在尚无任何管理员时触发） */
     ensureBootstrapAdmin(username: string, password: string): Promise<TenantUser | undefined>;
     private persist;

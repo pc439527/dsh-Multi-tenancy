@@ -190,3 +190,59 @@ test('login page config persists, validates logoUrl, and renders fixed required 
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('account expiration blocks login and active session tokens, and audit logs & usage trends persist', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-mt-exp-audit-'))
+  try {
+    const file = join(dir, 'store.json')
+    const store = new TenantStore(file)
+    await store.load()
+
+    const now = Date.now()
+    const tempUser = await store.createUser({
+      username: 'tempuser',
+      password: 'Password123',
+      role: 'user',
+      expiresAt: now + 60_000,
+    })
+
+    const guard = new TenantConnectionGuard(store, () => resolveConfig({ enabled: true }))
+    const { value: cookieVal } = encodeSessionCookie(tempUser.id, tempUser.tokenVersion, store.getSigningSecret(), 7)
+
+    // 未过期时登录与 Cookie 鉴权均通过
+    assert.equal(store.authenticate('tempuser', 'Password123')?.id, tempUser.id)
+    assert.equal(guard.authenticateRequest({ headers: { cookie: `${TENANT_COOKIE_NAME}=${cookieVal}` } })?.id, tempUser.id)
+
+    // 设为已过期后，登录与既有 Cookie 均立即失效
+    await store.updateUser(tempUser.id, { expiresAt: now - 1000 })
+    assert.equal(store.authenticate('tempuser', 'Password123'), undefined)
+    assert.equal(guard.authenticateRequest({ headers: { cookie: `${TENANT_COOKIE_NAME}=${cookieVal}` } }), undefined)
+
+    // 清除有效期（设为永久）后恢复登录
+    await store.updateUser(tempUser.id, { expiresAt: null })
+    assert.equal(store.authenticate('tempuser', 'Password123')?.id, tempUser.id)
+
+    // 审计日志与用量趋势持久化校验
+    await store.appendAuditLog({
+      action: 'login_success',
+      actorUsername: 'tempuser',
+      detail: 'test login',
+      ok: true,
+    })
+    await store.recordUsage(tempUser.id, 120, 80)
+
+    const reloaded = new TenantStore(file)
+    await reloaded.load()
+    const logs = reloaded.listAuditLogs(10)
+    assert.equal(logs.length, 1)
+    assert.equal(logs[0]?.action, 'login_success')
+    assert.equal(logs[0]?.actorUsername, 'tempuser')
+
+    const trend7 = reloaded.getUsageTrend(7, tempUser.id)
+    assert.equal(trend7.length, 7)
+    assert.equal(trend7[6]?.requests, 1)
+    assert.equal(trend7[6]?.totalTokens, 200)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

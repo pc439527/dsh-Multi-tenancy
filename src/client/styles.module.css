@@ -8,6 +8,14 @@
   line-height: 1.5;
 }
 
+.panel input[type="checkbox"],
+.workbench input[type="checkbox"] {
+  accent-color: var(--dsw-alias-state-business-primary, #4d6bfe);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
 .headerRow {
   display: flex;
   align-items: center;
@@ -249,6 +257,11 @@
   color: #f87171;
 }
 
+.badgeWarn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+}
+
 .chipRow {
   display: flex;
   align-items: center;
@@ -385,18 +398,29 @@
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 14px 16px;
+  padding: 13px 16px;
   border-radius: 12px;
   border: 1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.18));
   background: rgba(128, 128, 128, 0.03);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+.settingsAccountInline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0 2px;
+  border-top: 1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.14));
+  flex-wrap: nowrap;
 }
 
 .settingsAccountLeft {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   min-width: 0;
+  flex: 1;
 }
 
 /* ===== 全屏多租户工作台 ===== */
@@ -551,26 +575,117 @@
   border-color: var(--dsw-alias-state-business-primary, #4d6bfe);
 }
 
-/* 行内下拉菜单 */
+/* 行内下拉菜单（使用 fixed 定位避免被 tableWrap 裁剪） */
 .menuWrap {
   position: relative;
   display: inline-flex;
 }
 
-.menuDropdown {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  min-width: 132px;
+.menuDropdownFixed {
+  position: fixed;
+  min-width: 136px;
   padding: 4px;
   border-radius: 10px;
   background: var(--dsw-alias-bg-base, #1a1d24);
   border: 1px solid var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.14));
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
-  z-index: 40;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  z-index: 9000;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.pathBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.pathBtn:hover {
+  background: rgba(128, 128, 128, 0.1);
+  border-color: var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.2));
+}
+
+/* 权限模板条 */
+.templateBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(77, 107, 254, 0.06);
+  border: 1px solid rgba(77, 107, 254, 0.18);
+}
+
+/* 用量趋势柱状图 */
+.trendCard {
+  border: 1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.16));
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: rgba(128, 128, 128, 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.trendBars {
+  display: grid;
+  align-items: end;
+  gap: 6px;
+  height: 84px;
+  padding-top: 8px;
+}
+
+.trendBarCol {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  height: 100%;
+  min-width: 0;
+}
+
+.trendBarTrack {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.trendBar {
+  width: 100%;
+  max-width: 26px;
+  min-height: 3px;
+  border-radius: 4px 4px 2px 2px;
+  background: rgba(77, 107, 254, 0.72);
+  transition: height 0.2s ease, background-color 0.15s ease;
+}
+
+.trendBarZero {
+  background: rgba(128, 128, 128, 0.18);
+}
+
+.trendBarCol:hover .trendBar {
+  background: #6b85ff;
+}
+
+.trendBarLabel {
+  font-size: 10px;
+  opacity: 0.56;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .menuItem {

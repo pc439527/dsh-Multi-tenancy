@@ -31,6 +31,8 @@ export interface TenantUser {
     /** 绑定的专属工作区 ID 与目录 */
     workspaceId?: string;
     workspaceDir?: string;
+    /** 可选账号过期时间戳（毫秒）；未设置表示永久有效 */
+    expiresAt?: number;
     quota: UserQuota;
     createdAt: number;
     updatedAt: number;
@@ -41,6 +43,23 @@ export interface UsageBucket {
     inputTokens: number;
     outputTokens: number;
     totalTokens: number;
+}
+export interface UsageTrendPoint {
+    /** YYYY-MM-DD */
+    date: string;
+    requests: number;
+    totalTokens: number;
+}
+export type AuditAction = 'bootstrap' | 'login_success' | 'login_failed' | 'logout' | 'change_password' | 'user_created' | 'user_updated' | 'user_deleted' | 'user_revoked' | 'config_changed' | 'login_page_updated';
+export interface AuditLogEntry {
+    id: string;
+    timestamp: number;
+    action: AuditAction;
+    actorUsername: string;
+    targetUsername?: string;
+    detail?: string;
+    ip?: string;
+    ok: boolean;
 }
 export type LoginPageTheme = 'obsidian' | 'minimal-light' | 'auto';
 export interface LoginPageConfig {
@@ -75,6 +94,8 @@ export interface TenantStoreData {
     workspaceOwners: Record<string, string>;
     /** userId -> YYYY-MM-DD -> UsageBucket */
     dailyUsage: Record<string, Record<string, UsageBucket>>;
+    /** 安全审计日志（按时间倒序保留最近 500 条） */
+    auditLogs?: AuditLogEntry[];
 }
 export interface TenantPrincipal {
     readonly kind: 'tenant-user';
@@ -84,4 +105,7 @@ export interface TenantPrincipal {
 }
 export declare const DEFAULT_USER_QUOTA: UserQuota;
 export declare const SHELL_TOOL_NAMES: Set<string>;
+export declare function isUserExpired(user: {
+    expiresAt?: number;
+}, now?: number): boolean;
 export declare function toPublicUser(user: TenantUser): TenantUserPublic;

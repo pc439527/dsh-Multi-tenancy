@@ -14,6 +14,8 @@ export interface AccountSettingsCardProps {
   user?: ClientTenantUser | null
   /** 可选附加说明文案 */
   description?: string
+  /** 'inline' 用于原生通用设置分组内部（无嵌套边框）；'card' 用于独立卡片 */
+  variant?: 'card' | 'inline'
 }
 
 /**
@@ -91,22 +93,22 @@ export function AccountSettingsCard(props: AccountSettingsCardProps = {}) {
 
   return (
     <>
-      <div className={styles.settingsAccountRow}>
+      <div className={props.variant === 'inline' ? styles.settingsAccountInline : styles.settingsAccountRow}>
         <div className={styles.settingsAccountLeft}>
           <span className={styles.wbAvatar}>{(user.displayName || user.username).slice(0, 1).toUpperCase()}</span>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: 13.5 }}>{user.displayName}</strong>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'nowrap' }}>
+              <strong className={styles.ellipsis} style={{ fontSize: 13.5 }}>{user.displayName}</strong>
               <span className={`${styles.badge} ${user.role === 'admin' ? '' : styles.badgeMuted}`}>
-                {user.role === 'admin' ? '系统管理员' : '普通子用户'}
+                {user.role === 'admin' ? '管理员' : '子用户'}
               </span>
             </div>
-            <div className={styles.subtitle}>
-              {props.description ?? `账号：${user.username}${user.workspaceDir ? ` · 工作区：${user.workspaceDir}` : ''}`}
+            <div className={`${styles.subtitle} ${styles.ellipsis}`}>
+              {props.description ?? `账号：${user.username}`}
             </div>
           </div>
         </div>
-        <div className={styles.btnRow}>
+        <div className={styles.btnRow} style={{ flexWrap: 'nowrap', flexShrink: 0 }}>
           <button
             type="button"
             className={styles.btn}
