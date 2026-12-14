@@ -4,8 +4,10 @@ import { Context } from '@deepseek-ai/cordis'
 import {
   createMultiTenancyPolicy,
   installSessionCreateAccessGuard,
+  installSettingsDescribeGuard,
   isPluginAllowedForUser,
   type RemoteAccessDeciderLike,
+  type SettingsControllerLike,
 } from './access/policy.ts'
 import { installSessionOwnershipHook, type SessionControllerLike } from './access/session-owner.ts'
 import {
@@ -688,12 +690,26 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
     )
   })
 
-  // 5b. 0.3.0+：模型目录由 ModelController 提供（models/catalog Remote）
+  // 5b. 0.3.0+：模型目录由 ModelController 提供（models/catalog Remote），必须挂载模型白名单过滤
   ctx.inject(['modelController'], (mcCtx) => {
-    modelControllerRef = mcCtx.get('modelController') as { catalog(): Promise<ModelCatalogValue> }
+    const controller = mcCtx.get('modelController') as ModelControllerLike & { catalog(): Promise<ModelCatalogValue> }
+    modelControllerRef = controller
+    mcCtx.effect(
+      () => installModelGovernanceHook(controller, store, getDesktopActiveUser),
+      'multi-tenancy: modelController catalog hook',
+    )
     mcCtx.effect(() => () => {
-      if (modelControllerRef) modelControllerRef = undefined
+      if (modelControllerRef === controller) modelControllerRef = undefined
     })
+  })
+
+  // 5c. 0.3.0+：允许子用户只读读取 SettingsController.describe（继承管理员的皮肤/插件设置），强制 writable: false 并脱敏
+  ctx.inject(['settingsController'], (setCtx) => {
+    const controller = setCtx.get('settingsController') as SettingsControllerLike
+    setCtx.effect(
+      () => installSettingsDescribeGuard(controller, store, getDesktopActiveUser),
+      'multi-tenancy: settingsController describe guard',
+    )
   })
 
   // 6. 工具权限强制守卫

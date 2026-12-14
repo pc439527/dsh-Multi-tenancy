@@ -5,12 +5,19 @@ import { isUserExpired, type TenantPrincipal, type TenantUser } from '../store/t
 /** 普通子用户在 global 资源上允许调用的基础只读/会话入口动作 */
 export const USER_GLOBAL_ACTIONS: readonly string[] = [
   'remoteAccess/follow',
+  'settings/describe',
   'session/list',
   'session/search',
   'session/create',
   'session/control',
   'session/modelCatalog',
   'session/initializeDefaultModel',
+  'sessionStatus/follow',
+  'sessionStatus/mark',
+  'sessionAutoResume/watch',
+  'sessionAutoResume/decide',
+  'sessionFeedback/record',
+  'sessionReferenceResolver/candidates',
   'models/catalog',
   'models/initializeDefaultModel',
   'session/canOpenWorkspacePath',
@@ -22,10 +29,27 @@ export const USER_GLOBAL_ACTIONS: readonly string[] = [
   'directoryPicker/list',
   'directoryPicker/createDirectory',
   'commands/list',
+  'commands/execute',
+  'skills/list',
+  'fileReferences/list',
+  'fileUploads/upload',
   'agentPreset/list',
+  'agentPresets/list',
+  'agentPresets/composed',
+  'agentPresets/read',
+  'agentPresets/select',
   'permissionPresets/list',
+  'permissionPresets/catalog',
+  'permissionPresets/set',
   'userQuestions/answer',
+  'userQuestions/attachWait',
+  'actionCards/act',
+  'toolResults/watch',
+  'pluginEvents/follow',
   'messageFeedback/submit',
+  'messageFeedback/list',
+  'messageFeedback/put',
+  'messageFeedback/delete',
 ]
 
 /** 管理员在以 tenant-user 身份登录（开启侧边栏会话隔离）时额外允许的管理动作 */
@@ -111,16 +135,29 @@ export const OWNED_SESSION_ACTIONS: readonly string[] = [
   'session/delete',
   'workspace/follow',
   'workspace/insertSessionBefore',
+  'workspace/archiveAllSessions',
   'workspace/archiveSession',
   'workspace/unarchiveSession',
   'workspace/pinSession',
   'workspace/unpinSession',
   'workspaceFiles/list',
   'workspaceFiles/read',
+  'workspaceFiles/readBytes',
+  'workspaceFiles/changes',
+  'workspaceFiles/search',
+  'workspaceFiles/stat',
   'userQuestions/answer',
   'userQuestions/follow',
+  'userQuestions/attachWait',
+  'actionCards/act',
+  'sessionStatus/follow',
+  'sessionStatus/mark',
+  'sessionFeedback/record',
   'subagent/follow',
   'subagent/list',
+  'subagents/interruptByUser',
+  'subagents/prompt',
+  'subagents/selectModelByUser',
   'goal/follow',
   'schedule/list',
   'schedule/create',
@@ -135,12 +172,17 @@ export const OWNED_WORKSPACE_ACTIONS: readonly string[] = [
   'workspace/delete',
   'workspace/insertBefore',
   'workspace/insertSessionBefore',
+  'workspace/archiveAllSessions',
   'workspace/archiveSession',
   'workspace/unarchiveSession',
   'workspace/pinSession',
   'workspace/unpinSession',
   'workspaceFiles/list',
   'workspaceFiles/read',
+  'workspaceFiles/readBytes',
+  'workspaceFiles/changes',
+  'workspaceFiles/search',
+  'workspaceFiles/stat',
   'session/create',
   'session/list',
   'session/control',
@@ -153,9 +195,12 @@ export const OWNED_WORKSPACE_ACTIONS: readonly string[] = [
   'session/fileReferences',
 ]
 
-/** 受限系统管理前缀（普通子用户绝对禁止） */
+/** 受限系统管理前缀（普通子用户绝对禁止；`settings/describe` 为只读脱敏配置，允许子用户读取以继承皮肤与插件设置） */
 const ADMIN_ONLY_PREFIXES = [
-  'settings/',
+  'settings/update',
+  'settings/replace',
+  'settings/mutate',
+  'settings/openSettingsDocument',
   'credentials/',
   'pluginManager/',
   'pluginMarket/',
@@ -430,5 +475,73 @@ export function installSessionCreateAccessGuard(
 
   return () => {
     remoteAccess.decide = origDecide
+  }
+}
+
+export interface SettingsDescribeResultLike {
+  writable?: boolean
+  hasDocument?: boolean
+  namespaces?: Array<{ ns?: string; [k: string]: unknown }>
+  [k: string]: unknown
+}
+
+export interface SettingsControllerLike {
+  ctx?: {
+    invocation?: {
+      peer?: { principal?: { kind?: string; userId?: string } }
+    }
+  }
+  describe(): SettingsDescribeResultLike | Promise<SettingsDescribeResultLike>
+}
+
+const SUBUSER_HIDDEN_SETTINGS_NAMESPACES = new Set(['multi-tenancy', 'dsh-multi-tenancy'])
+
+function sanitizeSettingsDescribeForSubUser(result: SettingsDescribeResultLike): SettingsDescribeResultLike {
+  if (!result || typeof result !== 'object') return result
+  return {
+    ...result,
+    writable: false,
+    ...(Array.isArray(result.namespaces)
+      ? {
+          namespaces: result.namespaces.filter((item) => {
+            const ns = typeof item?.ns === 'string' ? item.ns.trim().toLowerCase() : ''
+            return !SUBUSER_HIDDEN_SETTINGS_NAMESPACES.has(ns)
+          }),
+        }
+      : {}),
+  }
+}
+
+/**
+ * 包装 `SettingsController.describe`：
+ * 允许子用户只读读取管理员配置好的插件与皮肤设置（如 `dsh-claude-style`），
+ * 同时强制返回 `writable: false` 并隐藏多租户自身配置命名空间。
+ */
+export function installSettingsDescribeGuard(
+  controller: SettingsControllerLike,
+  store: TenantStore,
+  getDesktopActiveUser?: () => TenantUser | undefined,
+): () => void {
+  if (typeof controller.describe !== 'function') return () => {}
+  const origDescribe = controller.describe
+
+  controller.describe = function wrappedDescribe(this: SettingsControllerLike) {
+    const principal = this?.ctx?.invocation?.peer?.principal
+    const user =
+      principal && typeof principal.userId === 'string' && principal.userId
+        ? store.getUserById(principal.userId)
+        : getDesktopActiveUser?.()
+    const raw = origDescribe.call(this ?? controller)
+    if (!user || user.role === 'admin') {
+      return raw
+    }
+    if (raw && typeof (raw as Promise<SettingsDescribeResultLike>).then === 'function') {
+      return (raw as Promise<SettingsDescribeResultLike>).then(sanitizeSettingsDescribeForSubUser)
+    }
+    return sanitizeSettingsDescribeForSubUser(raw as SettingsDescribeResultLike)
+  }
+
+  return () => {
+    controller.describe = origDescribe
   }
 }

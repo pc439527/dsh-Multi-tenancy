@@ -51,11 +51,15 @@ test('RBAC policy strictly isolates sessions/workspaces and blocks admin endpoin
     assert.equal(isAllowed(policy, alicePrincipal, 'workspaceFiles/list', { kind: 'workspace', id: 'ws-alice' }), true)
     assert.equal(isAllowed(policy, alicePrincipal, 'workspaceFiles/list', { kind: 'workspace', id: 'ws-bob' }), false)
 
-    // 管理接口：普通用户禁止访问 settings/credentials/pluginManager，管理员允许
-    assert.equal(isAllowed(policy, alicePrincipal, 'settings/describe', { kind: 'global' }), false)
+    // 管理接口：普通用户可只读 settings/describe（继承管理员的皮肤与插件设置），但禁止修改 settings 与访问 credentials/pluginManager，管理员全允许
+    assert.equal(isAllowed(policy, alicePrincipal, 'settings/describe', { kind: 'global' }), true)
+    assert.equal(isAllowed(policy, alicePrincipal, 'settings/update', { kind: 'global' }), false)
+    assert.equal(isAllowed(policy, alicePrincipal, 'settings/replace', { kind: 'global' }), false)
+    assert.equal(isAllowed(policy, alicePrincipal, 'settings/mutate', { kind: 'global' }), false)
     assert.equal(isAllowed(policy, alicePrincipal, 'credentials/list', { kind: 'global' }), false)
     assert.equal(isAllowed(policy, alicePrincipal, 'pluginManager/install', { kind: 'global' }), false)
     assert.equal(isAllowed(policy, adminPrincipal, 'settings/describe', { kind: 'global' }), true)
+    assert.equal(isAllowed(policy, adminPrincipal, 'settings/update', { kind: 'global' }), true)
     assert.equal(isAllowed(policy, adminPrincipal, 'pluginManager/install', { kind: 'global' }), true)
 
     // Shell/Terminal 开关

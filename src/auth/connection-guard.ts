@@ -207,10 +207,14 @@ export class TenantConnectionGuard {
         const pathname =
           reqUrl instanceof URL ? reqUrl.pathname : new URL(reqUrl, 'http://dsh.internal').pathname
         const normalizedKey = pathname.replace(/^\/+/, '')
-        // 核心 DSH 路由（首页、Remote RPC、WebSocket Mux、本插件自身路由）必须始终使用 tenant-user Peer，确保工作区/会话/RBAC 隔离生效
+        // 核心 DSH 路由（首页、登录页、静态资源、Remote RPC、WebSocket Mux、本插件自身路由）必须始终使用 tenant-user Peer，确保工作区/会话/RBAC 隔离生效
         const isCoreTenantPath =
           pathname === '/' ||
           pathname === '/index.html' ||
+          pathname === '/login' ||
+          pathname === '/favicon.ico' ||
+          pathname.startsWith('/assets/') ||
+          pathname.startsWith('/static/') ||
           pathname === '/api/remote' ||
           pathname.startsWith('/api/remote/') ||
           pathname === '/api/remote.mux' ||
@@ -222,18 +226,21 @@ export class TenantConnectionGuard {
             connection.fetchRoutes &&
               (connection.fetchRoutes.has(pathname) || connection.fetchRoutes.has(normalizedKey)),
           )
+          const firstSegment = normalizedKey.split('/')[0] ?? ''
+          const pluginSegment = pathname.startsWith('/api/')
+            ? (pathname.slice('/api/'.length).split('/')[0] ?? '')
+            : pathname.startsWith('/plugins/')
+              ? (pathname.slice('/plugins/'.length).split('/')[0] ?? '')
+              : firstSegment
           const isPluginRoute =
             isRegisteredFetchRoute ||
             pathname.startsWith('/api/') ||
             pathname.startsWith('/plugins/') ||
-            pathname.startsWith('/dsh-service/')
+            pathname.startsWith('/dsh-service/') ||
+            (Boolean(firstSegment) &&
+              (user.role === 'admin' || isPluginAllowedForUser(user, firstSegment)))
 
           if (isPluginRoute) {
-            const pluginSegment = pathname.startsWith('/api/')
-              ? (pathname.slice('/api/'.length).split('/')[0] ?? '')
-              : pathname.startsWith('/plugins/')
-                ? (pathname.slice('/plugins/'.length).split('/')[0] ?? '')
-                : (normalizedKey.split('/')[0] ?? '')
             if (user.role === 'admin' || (pluginSegment && isPluginAllowedForUser(user, pluginSegment))) {
               return connection.browserPeer
             }

@@ -413,6 +413,12 @@ export class TenantStore {
     await this.persist()
   }
 
+  async unbindSessionOwner(sessionId: string): Promise<void> {
+    if (!(sessionId in this.data.sessionOwners)) return
+    delete this.data.sessionOwners[sessionId]
+    await this.persist()
+  }
+
   listSessionIdsForUser(userId: string): string[] {
     const ids: string[] = []
     for (const [sessionId, ownerId] of Object.entries(this.data.sessionOwners)) {

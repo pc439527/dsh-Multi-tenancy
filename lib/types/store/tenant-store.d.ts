@@ -60,6 +60,7 @@ export declare class TenantStore {
     deleteUser(userId: string): Promise<void>;
     getSessionOwner(sessionId: string): string | undefined;
     bindSessionOwner(sessionId: string, userId: string): Promise<void>;
+    unbindSessionOwner(sessionId: string): Promise<void>;
     listSessionIdsForUser(userId: string): string[];
     getWorkspaceOwner(workspaceId: string): string | undefined;
     bindWorkspaceOwner(workspaceId: string, userId: string): Promise<void>;

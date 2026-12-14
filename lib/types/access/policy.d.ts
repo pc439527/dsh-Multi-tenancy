@@ -76,3 +76,31 @@ export interface RemoteAccessDeciderLike {
  * 2. 管理员以 `tenant-user` 身份登录时允许在任意工作区创建会话。
  */
 export declare function installSessionCreateAccessGuard(remoteAccess: RemoteAccessDeciderLike, store: TenantStore, getConfig: () => MultiTenancyConfig): () => void;
+export interface SettingsDescribeResultLike {
+    writable?: boolean;
+    hasDocument?: boolean;
+    namespaces?: Array<{
+        ns?: string;
+        [k: string]: unknown;
+    }>;
+    [k: string]: unknown;
+}
+export interface SettingsControllerLike {
+    ctx?: {
+        invocation?: {
+            peer?: {
+                principal?: {
+                    kind?: string;
+                    userId?: string;
+                };
+            };
+        };
+    };
+    describe(): SettingsDescribeResultLike | Promise<SettingsDescribeResultLike>;
+}
+/**
+ * 包装 `SettingsController.describe`：
+ * 允许子用户只读读取管理员配置好的插件与皮肤设置（如 `dsh-claude-style`），
+ * 同时强制返回 `writable: false` 并隐藏多租户自身配置命名空间。
+ */
+export declare function installSettingsDescribeGuard(controller: SettingsControllerLike, store: TenantStore, getDesktopActiveUser?: () => TenantUser | undefined): () => void;
