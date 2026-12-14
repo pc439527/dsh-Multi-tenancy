@@ -99,9 +99,33 @@ test('resolvePeerForRequest authorizes top-level plugin routes like /dsh-claude-
     )
     assert.equal(guard.resolvePeerForRequest(fakeConnection, allowed, '/dsh-claude-style/usage'), browserPeer)
 
-    // Core tenant routes must still use tenant-user peer
+    // Core tenant routes & DSH 0.3 /api/<namespace>/* RPCs must NEVER escalate to browserPeer even with wildcard/matching allowedPlugins
+    const wildcardUser = await store.createUser({
+      username: 'charlie',
+      password: 'password123',
+      role: 'user',
+      allowedPlugins: ['*', 'session-helper', 'models-extra', 'dsh-claude-style'],
+    })
     assert.notEqual(guard.resolvePeerForRequest(fakeConnection, allowed, '/'), browserPeer)
     assert.notEqual(guard.resolvePeerForRequest(fakeConnection, allowed, '/api/remote.mux'), browserPeer)
+    for (const coreRpcPath of [
+      '/api/session/list',
+      '/api/session/create',
+      '/api/session/selectModel',
+      '/api/models/catalog',
+      '/api/settings/describe',
+      '/api/workspace/create',
+      '/api/directoryPicker/list',
+    ]) {
+      assert.notEqual(
+        guard.resolvePeerForRequest(fakeConnection, wildcardUser, coreRpcPath),
+        browserPeer,
+        `expected ${coreRpcPath} to stay on tenant-user peer`,
+      )
+    }
+    // Third-party plugin routes still get browserPeer for authorized users
+    assert.equal(guard.resolvePeerForRequest(fakeConnection, wildcardUser, '/dsh-claude-style/brand'), browserPeer)
+    assert.equal(guard.resolvePeerForRequest(fakeConnection, wildcardUser, '/api/weknora-visual/kbs'), browserPeer)
 
     // Unauthorized sub-user does not get browserPeer for /dsh-claude-style/*
     assert.notEqual(guard.resolvePeerForRequest(fakeConnection, denied, '/dsh-claude-style/brand'), browserPeer)
