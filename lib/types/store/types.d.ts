@@ -67,13 +67,23 @@ export interface AuditLogEntry {
 }
 export type LoginPageTheme = 'obsidian' | 'minimal-light' | 'auto';
 export interface LoginPageConfig {
-    /** 页面标题与登录卡主标题 */
+    /** 左上角品牌名称（如 LEOCH CRM） */
+    brandName: string;
+    /** 右侧登录区主标题（如 CRM / 工作台名称） */
     title: string;
-    /** 副标题 */
+    /** 右侧登录区副标题 */
     subtitle: string;
+    /** 左侧视觉区英文眉标 */
+    heroKicker: string;
+    /** 左侧视觉区大标题（支持换行） */
+    heroTitle: string;
+    /** 左侧视觉区描述文案 */
+    heroDesc: string;
+    /** 左侧视觉区自定义背景图地址（可选，支持 https://、http://、/ 或 data:image/...） */
+    backgroundImageUrl: string;
     /** 登录按钮文案 */
     submitLabel: string;
-    /** 底部提示文案 */
+    /** 底部提示或版权文案 */
     footerHint: string;
     /** 自定义 Logo 图片地址（支持 https://、http://、/ 或 data:image/...） */
     logoUrl: string;

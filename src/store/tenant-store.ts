@@ -165,9 +165,23 @@ export class TenantStore {
         ? raw.theme
         : DEFAULT_LOGIN_PAGE_CONFIG.theme
     return {
+      brandName:
+        typeof raw?.brandName === 'string' && raw.brandName.trim()
+          ? raw.brandName.trim()
+          : DEFAULT_LOGIN_PAGE_CONFIG.brandName,
       title: typeof raw?.title === 'string' && raw.title.trim() ? raw.title.trim() : DEFAULT_LOGIN_PAGE_CONFIG.title,
       subtitle:
         typeof raw?.subtitle === 'string' ? raw.subtitle.trim() : DEFAULT_LOGIN_PAGE_CONFIG.subtitle,
+      heroKicker:
+        typeof raw?.heroKicker === 'string' ? raw.heroKicker.trim() : DEFAULT_LOGIN_PAGE_CONFIG.heroKicker,
+      heroTitle:
+        typeof raw?.heroTitle === 'string' ? raw.heroTitle.trim() : DEFAULT_LOGIN_PAGE_CONFIG.heroTitle,
+      heroDesc:
+        typeof raw?.heroDesc === 'string' ? raw.heroDesc.trim() : DEFAULT_LOGIN_PAGE_CONFIG.heroDesc,
+      backgroundImageUrl:
+        typeof raw?.backgroundImageUrl === 'string'
+          ? raw.backgroundImageUrl.trim()
+          : DEFAULT_LOGIN_PAGE_CONFIG.backgroundImageUrl,
       submitLabel:
         typeof raw?.submitLabel === 'string' && raw.submitLabel.trim()
           ? raw.submitLabel.trim()
@@ -182,14 +196,26 @@ export class TenantStore {
 
   async setLoginPageConfig(patch: Partial<LoginPageConfig>): Promise<LoginPageConfig> {
     const MAX_CSS_LEN = 64 * 1024
-    const MAX_LOGO_LEN = 256 * 1024
+    const MAX_IMAGE_LEN = 256 * 1024
     const next: Partial<LoginPageConfig> = { ...(this.data.loginPage ?? {}) }
 
+    if (patch.brandName !== undefined) {
+      next.brandName = String(patch.brandName).trim().slice(0, 80)
+    }
     if (patch.title !== undefined) {
       next.title = String(patch.title).trim().slice(0, 80)
     }
     if (patch.subtitle !== undefined) {
       next.subtitle = String(patch.subtitle).trim().slice(0, 160)
+    }
+    if (patch.heroKicker !== undefined) {
+      next.heroKicker = String(patch.heroKicker).trim().slice(0, 80)
+    }
+    if (patch.heroTitle !== undefined) {
+      next.heroTitle = String(patch.heroTitle).trim().slice(0, 120)
+    }
+    if (patch.heroDesc !== undefined) {
+      next.heroDesc = String(patch.heroDesc).trim().slice(0, 240)
     }
     if (patch.submitLabel !== undefined) {
       next.submitLabel = String(patch.submitLabel).trim().slice(0, 40)
@@ -199,7 +225,7 @@ export class TenantStore {
     }
     if (patch.logoUrl !== undefined) {
       const trimmed = String(patch.logoUrl).trim()
-      if (trimmed.length > MAX_LOGO_LEN) {
+      if (trimmed.length > MAX_IMAGE_LEN) {
         throw new Error('Logo 地址或内联数据过大（上限 256KB）')
       }
       if (
@@ -209,6 +235,19 @@ export class TenantStore {
         throw new Error('Logo 地址仅支持 http(s)://、站内路径 / 或 data:image/*')
       }
       next.logoUrl = trimmed
+    }
+    if (patch.backgroundImageUrl !== undefined) {
+      const trimmed = String(patch.backgroundImageUrl).trim()
+      if (trimmed.length > MAX_IMAGE_LEN) {
+        throw new Error('背景图地址或内联数据过大（上限 256KB）')
+      }
+      if (
+        trimmed &&
+        !/^(https?:\/\/|\/|data:image\/(png|jpeg|jpg|webp|svg\+xml|gif);)/i.test(trimmed)
+      ) {
+        throw new Error('背景图地址仅支持 http(s)://、站内路径 / 或 data:image/*')
+      }
+      next.backgroundImageUrl = trimmed
     }
     if (patch.theme !== undefined) {
       if (patch.theme !== 'obsidian' && patch.theme !== 'minimal-light' && patch.theme !== 'auto') {

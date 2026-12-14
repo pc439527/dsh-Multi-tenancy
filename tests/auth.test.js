@@ -157,23 +157,37 @@ test('login page config persists, validates logoUrl, and renders fixed required 
       /Logo 地址仅支持/,
     )
 
+    await assert.rejects(
+      () => store.setLoginPageConfig({ backgroundImageUrl: 'javascript:alert(1)' }),
+      /背景图地址仅支持/,
+    )
+
     const saved = await store.setLoginPageConfig({
-      title: 'Acme AI Workspace',
-      subtitle: '内部研发工作台',
+      brandName: 'LEOCH CRM',
+      title: 'CRM',
+      subtitle: '登录账户以继续访问业务工作台',
+      heroKicker: 'CUSTOMER RELATIONSHIP MANAGEMENT',
+      heroTitle: '让每一次业务连接\n更清晰、更高效',
+      heroDesc: '统一客户信息、销售进程与团队协作。',
+      backgroundImageUrl: 'https://example.com/hero-bg.jpg',
       submitLabel: '立即进入',
       footerHint: '有问题请联系 IT',
       logoUrl: 'https://example.com/logo.png',
       theme: 'minimal-light',
       customCss: '.dsh-login-card { border-radius: 20px; }</style><script>alert(1)</script>',
     })
-    assert.equal(saved.title, 'Acme AI Workspace')
+    assert.equal(saved.brandName, 'LEOCH CRM')
+    assert.equal(saved.title, 'CRM')
     assert.equal(saved.theme, 'minimal-light')
+    assert.equal(saved.backgroundImageUrl, 'https://example.com/hero-bg.jpg')
 
     const reloaded = new TenantStore(file)
     await reloaded.load()
     const cfg = reloaded.getLoginPageConfig()
-    assert.equal(cfg.title, 'Acme AI Workspace')
+    assert.equal(cfg.brandName, 'LEOCH CRM')
+    assert.equal(cfg.title, 'CRM')
     assert.equal(cfg.logoUrl, 'https://example.com/logo.png')
+    assert.equal(cfg.backgroundImageUrl, 'https://example.com/hero-bg.jpg')
 
     const html = renderLoginPageHtml({ needsBootstrap: false, loginPage: cfg })
     assert.match(html, /id="authForm"/)
@@ -183,7 +197,10 @@ test('login page config persists, validates logoUrl, and renders fixed required 
     assert.match(html, /name="password"/)
     assert.match(html, /id="submitBtn"/)
     assert.match(html, /data-theme="minimal-light"/)
-    assert.match(html, /Acme AI Workspace/)
+    assert.match(html, /LEOCH CRM/)
+    assert.match(html, /CUSTOMER RELATIONSHIP MANAGEMENT/)
+    assert.match(html, /让每一次业务连接<br \/>更清晰、更高效/)
+    assert.match(html, /https:\/\/example\.com\/hero-bg\.jpg/)
     assert.match(html, /立即进入/)
     assert.doesNotMatch(html, /<\/style><script>alert\(1\)<\/script>/)
   } finally {

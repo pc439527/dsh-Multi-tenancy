@@ -43,8 +43,13 @@ export interface ClientAuditLogEntry {
 export type LoginPageTheme = 'obsidian' | 'minimal-light' | 'auto'
 
 export interface LoginPageConfig {
+  brandName: string
   title: string
   subtitle: string
+  heroKicker: string
+  heroTitle: string
+  heroDesc: string
+  backgroundImageUrl: string
   submitLabel: string
   footerHint: string
   logoUrl: string

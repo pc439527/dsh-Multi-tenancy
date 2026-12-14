@@ -1092,12 +1092,26 @@
   opacity: 0.75;
 }
 
+.previewStage {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: #0b1829;
+}
+
+.previewFrameDesktop {
+  border: none;
+  display: block;
+  transform-origin: top left;
+  background: #0b1829;
+}
+
 .previewFrame {
   width: 100%;
   height: 600px;
   border: none;
   display: block;
-  background: #0b0d12;
+  background: #0b1829;
 }
 
 .selectorTable {

@@ -11,9 +11,9 @@ export interface RenderLoginPageOptions {
  *
  * 固定登录核心字段与 DOM 钩子（自定义 CSS 可安全覆盖样式，不会破坏登录流程）：
  * - 页面容器: `body.dsh-login-page` (`data-theme`, `data-mode`)
- * - 外层居中容器: `.dsh-login-shell`
- * - 登录主卡片: `.dsh-login-card`
- * - 品牌头部: `.dsh-login-brand` / `.dsh-login-logo` / `.dsh-login-title` / `.dsh-login-subtitle`
+ * - 左右分栏容器: `.dsh-login-shell`
+ * - 左侧视觉面板: `.dsh-login-hero` / `.dsh-login-brand` / `.dsh-login-logo` / `.dsh-login-brand-name` / `.dsh-login-kicker` / `.dsh-login-hero-title` / `.dsh-login-hero-desc` / `.dsh-login-hero-meta`
+ * - 右侧登录面板: `main.dsh-login-card` / `.dsh-login-title` / `.dsh-login-subtitle`
  * - 错误提示: `#errorBox.dsh-login-error`
  * - 固定表单: `form#authForm.dsh-login-form`
  *   - 用户名字段: `.dsh-login-field[data-field="username"]` -> `input#username[name="username"]`

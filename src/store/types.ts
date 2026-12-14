@@ -87,13 +87,23 @@ export interface AuditLogEntry {
 export type LoginPageTheme = 'obsidian' | 'minimal-light' | 'auto'
 
 export interface LoginPageConfig {
-  /** 页面标题与登录卡主标题 */
+  /** 左上角品牌名称（如 LEOCH CRM） */
+  brandName: string
+  /** 右侧登录区主标题（如 CRM / 工作台名称） */
   title: string
-  /** 副标题 */
+  /** 右侧登录区副标题 */
   subtitle: string
+  /** 左侧视觉区英文眉标 */
+  heroKicker: string
+  /** 左侧视觉区大标题（支持换行） */
+  heroTitle: string
+  /** 左侧视觉区描述文案 */
+  heroDesc: string
+  /** 左侧视觉区自定义背景图地址（可选，支持 https://、http://、/ 或 data:image/...） */
+  backgroundImageUrl: string
   /** 登录按钮文案 */
   submitLabel: string
-  /** 底部提示文案 */
+  /** 底部提示或版权文案 */
   footerHint: string
   /** 自定义 Logo 图片地址（支持 https://、http://、/ 或 data:image/...） */
   logoUrl: string
@@ -104,12 +114,17 @@ export interface LoginPageConfig {
 }
 
 export const DEFAULT_LOGIN_PAGE_CONFIG: LoginPageConfig = {
-  title: 'DeepSeek Harness',
-  subtitle: '企业多租户统一工作台',
+  brandName: 'DeepSeek Harness',
+  title: '工作台',
+  subtitle: '登录账户以继续访问业务工作台',
+  heroKicker: 'ENTERPRISE AI WORKSPACE',
+  heroTitle: '让每一次智能协作\n更清晰、更高效',
+  heroDesc: '统一模型接入、知识库权限与团队工作区，让业务决策建立在安全、可控的数据之上。',
+  backgroundImageUrl: '',
   submitLabel: '登录',
-  footerHint: '如需开通账号、重置密码或调整模型/插件权限，请联系系统管理员。',
+  footerHint: '如需开通账号、重置密码或调整权限，请联系系统管理员。',
   logoUrl: '',
-  theme: 'obsidian',
+  theme: 'minimal-light',
   customCss: '',
 }
 
