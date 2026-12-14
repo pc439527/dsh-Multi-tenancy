@@ -105,8 +105,11 @@ export interface AuthStatusPayload {
     authenticated: boolean;
     user: ClientTenantUser | null;
     mode?: 'web' | 'desktop';
+    desktopUnsupported?: boolean;
+    reason?: string;
 }
 export declare const AUTH_CHANGED_EVENT = "dsh-multi-tenancy:auth-changed";
+export declare function isDesktopClientOrigin(): boolean;
 export declare function isDesktopTransport(): boolean;
 export declare function notifyAuthChanged(): void;
 export declare function readInjectedUser(): ClientTenantUser | null;

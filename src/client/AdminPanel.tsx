@@ -10,6 +10,7 @@ import {
   type AdminOverviewPayload,
   type AuthStatusPayload,
 } from './api.ts'
+import { DesktopUnsupportedNotice } from './DesktopUnsupportedNotice.tsx'
 import styles from './styles.module.css'
 import { AccountSettingsCard } from './UserBadge.tsx'
 
@@ -129,6 +130,14 @@ export function AdminPanel() {
 
   if (loading && !authStatus) {
     return <div className={styles.panel}>正在加载账号与多租户状态…</div>
+  }
+
+  if (authStatus?.desktopUnsupported) {
+    return (
+      <div className={styles.panel}>
+        <DesktopUnsupportedNotice />
+      </div>
+    )
   }
 
   if (authStatus?.needsBootstrap) {

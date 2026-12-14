@@ -38,6 +38,7 @@ import {
   type ToolsServiceLike,
 } from './plugins/catalog.ts'
 import { installGlobalToolGuard } from './plugins/tool-governor.ts'
+import { detectDesktopHost } from './runtime-env.ts'
 import { TenantStore } from './store/tenant-store.ts'
 import {
   PLUGIN_BRIDGE_SYMBOL,
@@ -70,8 +71,187 @@ function resolveDshDataRoot(ctx: LooseContext): string {
   return join(homedir(), '.dsh')
 }
 
+function collectRegisteredPluginNames(rawCtx: Context): string[] {
+  const rootSymbol = (Context as unknown as { root?: symbol }).root
+  const rootCtx = rootSymbol
+    ? (rawCtx as unknown as Record<symbol, { registry?: Iterable<[unknown, { name?: string }]> }>)[rootSymbol]
+    : (rawCtx as unknown as { root?: { registry?: Iterable<[unknown, { name?: string }]> } }).root
+  const names: string[] = []
+  if (rootCtx?.registry) {
+    for (const [plugin, state] of rootCtx.registry) {
+      if (typeof state?.name === 'string' && state.name) names.push(state.name)
+      const pluginName = (plugin as { name?: unknown } | undefined)?.name
+      if (typeof pluginName === 'string' && pluginName) names.push(pluginName)
+    }
+  }
+  return names
+}
+
+function createInactiveKnowledgePolicy(): MultiTenancyKnowledgePolicy {
+  return {
+    active: false,
+    authenticated: true,
+    userId: '',
+    username: '',
+    role: 'none',
+    isAdmin: true,
+    pluginAllowed: true,
+    allowedKnowledgeBases: null,
+    allowWrite: true,
+  }
+}
+
 export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyConfig>): Promise<void> {
   const ctx = rawCtx as unknown as LooseContext
+  const homePaths = ctx.get('homePaths') as
+    | { home?: string; storagesDir?: string; profile?: string; profileDir?: string }
+    | undefined
+
+  const hostDetection = detectDesktopHost({
+    argv: process.argv,
+    cwd: process.cwd(),
+    env: process.env,
+    baseDir: (rawCtx as unknown as { baseDir?: string }).baseDir,
+    homePaths,
+    registeredPluginNames: collectRegisteredPluginNames(rawCtx),
+    hasDesktopService: Boolean(ctx.get('desktop') || ctx.get('desktopHost') || ctx.get('electron')),
+  })
+
+  type SharedPluginBridge = {
+    multiTenancy?: MultiTenancyBridge
+    weknoraCatalog?: WeKnoraCatalogBridge
+  }
+  const getSharedBridge = (): SharedPluginBridge => {
+    const holder = globalThis as unknown as Record<symbol, SharedPluginBridge | undefined>
+    if (!holder[PLUGIN_BRIDGE_SYMBOL]) holder[PLUGIN_BRIDGE_SYMBOL] = {}
+    return holder[PLUGIN_BRIDGE_SYMBOL]!
+  }
+
+  // DSH Desktop 单机模式安全休眠：不挂载任何鉴权/会话/工作区/工具/模型拦截，避免阻断 Desktop 启动
+  if (hostDetection.isDesktop) {
+    ctx.logger?.warn(
+      `[multi-tenancy] 检测到 DSH Desktop 单机环境（${hostDetection.reason}），多租户权限管控已自动休眠（不会拦截任何连接）。本插件仅适用于 dsh web 服务端部署。`,
+    )
+
+    const inactiveBridge: MultiTenancyBridge = {
+      isEnabled: () => false,
+      resolveUserFromRequest: () => undefined,
+      resolveUserForSession: () => undefined,
+      getKnowledgePolicyForUser: () => createInactiveKnowledgePolicy(),
+      getKnowledgePolicyForRequest: () => createInactiveKnowledgePolicy(),
+      getKnowledgePolicyForSession: () => createInactiveKnowledgePolicy(),
+    }
+
+    ctx.effect(() => {
+      const bridge = getSharedBridge()
+      bridge.multiTenancy = inactiveBridge
+      return () => {
+        if (bridge.multiTenancy === inactiveBridge) {
+          delete bridge.multiTenancy
+        }
+      }
+    }, 'multi-tenancy: desktop inactive bridge')
+
+    const desktopStatusBody = {
+      ok: true,
+      enabled: false,
+      needsBootstrap: false,
+      authenticated: false,
+      user: null,
+      mode: 'desktop' as const,
+      desktopUnsupported: true,
+      reason: hostDetection.reason,
+    }
+    const desktopUnsupportedErrorBody = {
+      ok: false,
+      desktopUnsupported: true,
+      error: '当前为 DSH Desktop 单机模式，多租户功能已自动休眠。本插件仅适用于 dsh web 服务端部署。',
+    }
+
+    ctx.inject(['connection'], (connCtx) => {
+      const connection = connCtx.get('connection') as {
+        fetch?: {
+          register(route: {
+            path: string
+            methods: readonly ('GET' | 'HEAD' | 'POST')[]
+            requestBody: 'buffered' | 'streaming'
+            fetch: (request: Request) => Promise<Response>
+          }): () => Promise<void>
+        }
+      }
+      if (!connection.fetch?.register) return
+      connCtx.effect(
+        () =>
+          connection.fetch!.register({
+            path: DESKTOP_AUTH_ROUTE,
+            methods: ['GET', 'POST'],
+            requestBody: 'buffered',
+            fetch: async (request: Request) => {
+              const url = new URL(request.url, 'http://dsh.internal')
+              const action = url.searchParams.get('action')
+              if (request.method === 'GET' && (!action || action === 'status')) {
+                return new Response(JSON.stringify(desktopStatusBody), {
+                  status: 200,
+                  headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+                })
+              }
+              return new Response(JSON.stringify(desktopUnsupportedErrorBody), {
+                status: 400,
+                headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+              })
+            },
+          }),
+        'multi-tenancy: desktop sleep auth status route',
+      )
+      connCtx.effect(
+        () =>
+          connection.fetch!.register({
+            path: DESKTOP_ADMIN_ROUTE,
+            methods: ['GET', 'POST'],
+            requestBody: 'buffered',
+            fetch: async () =>
+              new Response(JSON.stringify(desktopUnsupportedErrorBody), {
+                status: 400,
+                headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+              }),
+          }),
+        'multi-tenancy: desktop sleep admin route',
+      )
+    })
+
+    ctx.inject(['webServer'], (webCtx) => {
+      const webServer = webCtx.get('webServer') as {
+        register(route: {
+          kind: 'exact' | 'prefix'
+          path: string
+          handler: (req: { url?: string; method?: string }, res: { writeHead: (code: number, headers: Record<string, string>) => void; end: (body: string) => void }) => Promise<void>
+          auth?: 'anonymous' | 'required' | 'deny'
+        }): () => void
+      }
+      webCtx.effect(
+        () =>
+          webServer.register({
+            kind: 'prefix',
+            path: AUTH_BASE_PATH,
+            auth: 'anonymous',
+            handler: async (req, res) => {
+              const pathname = (req.url ?? '').split('?')[0] ?? ''
+              if (req.method === 'GET' && pathname.endsWith('/status')) {
+                res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+                res.end(JSON.stringify(desktopStatusBody))
+                return
+              }
+              res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(JSON.stringify(desktopUnsupportedErrorBody))
+            },
+          }),
+        'multi-tenancy: desktop sleep web auth status route',
+      )
+    })
+
+    return
+  }
+
   const dataRoot = resolveDshDataRoot(ctx)
   const storePath = join(dataRoot, 'storages', 'multi-tenancy.json')
   const store = new TenantStore(storePath)
@@ -188,16 +368,6 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
       getKnowledgePolicyForUser(guard.authenticateFetchRequest(request)),
     getKnowledgePolicyForSession: (sessionId: string) =>
       getKnowledgePolicyForUser(resolveUserForSession(sessionId)),
-  }
-
-  type SharedPluginBridge = {
-    multiTenancy?: MultiTenancyBridge
-    weknoraCatalog?: WeKnoraCatalogBridge
-  }
-  const getSharedBridge = (): SharedPluginBridge => {
-    const holder = globalThis as unknown as Record<symbol, SharedPluginBridge | undefined>
-    if (!holder[PLUGIN_BRIDGE_SYMBOL]) holder[PLUGIN_BRIDGE_SYMBOL] = {}
-    return holder[PLUGIN_BRIDGE_SYMBOL]!
   }
 
   ctx.effect(() => {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   AUTH_CHANGED_EVENT,
   fetchAuthStatus,
+  isDesktopClientOrigin,
   isDesktopTransport,
   loginWithPassword,
   type AuthStatusPayload,
@@ -42,7 +43,11 @@ export function LoginOverlay() {
     }
   }, [])
 
-  if (!status || !status.enabled || status.needsBootstrap || status.authenticated) {
+  if (isDesktopClientOrigin()) {
+    return null
+  }
+
+  if (!status || status.desktopUnsupported || !status.enabled || status.needsBootstrap || status.authenticated) {
     return null
   }
 

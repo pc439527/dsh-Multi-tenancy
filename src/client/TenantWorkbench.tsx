@@ -17,6 +17,7 @@ import {
   type ClientTenantUser,
 } from './api.ts'
 import { AuditLogsTab } from './AuditLogsTab.tsx'
+import { DesktopUnsupportedNotice } from './DesktopUnsupportedNotice.tsx'
 import { LoginPageSettingsTab } from './LoginPageSettingsTab.tsx'
 import styles from './styles.module.css'
 import { UsageTrendChart } from './UsageTrendChart.tsx'
@@ -731,6 +732,19 @@ export function TenantWorkbench() {
     return (
       <div className={styles.workbench}>
         <div className={styles.wbBody}>正在加载多租户控制台…</div>
+      </div>
+    )
+  }
+
+  if (authStatus?.desktopUnsupported) {
+    return (
+      <div className={styles.workbench}>
+        <div className={styles.wbHeader}>
+          <div className={styles.wbBrand}>多租户控制台 · Desktop 模式已休眠</div>
+        </div>
+        <div className={styles.wbBody}>
+          <DesktopUnsupportedNotice />
+        </div>
       </div>
     )
   }

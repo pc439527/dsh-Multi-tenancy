@@ -77,6 +77,8 @@ export interface AuthStatusPayload {
   authenticated: boolean
   user: ClientTenantUser | null
   mode?: 'web' | 'desktop'
+  desktopUnsupported?: boolean
+  reason?: string
 }
 
 const WEB_AUTH_BASE = '/plugins/dsh-multi-tenancy/auth'
@@ -98,6 +100,10 @@ function isNonHttpOrigin(): boolean {
 
 let resolvedTransport: TransportMode | null = isNonHttpOrigin() ? 'desktop' : null
 let transportProbePromise: Promise<TransportMode> | null = null
+
+export function isDesktopClientOrigin(): boolean {
+  return isNonHttpOrigin()
+}
 
 export function isDesktopTransport(): boolean {
   return resolvedTransport === 'desktop'
@@ -181,11 +187,25 @@ async function resolveTransport(): Promise<TransportMode> {
 export async function fetchAuthStatus(): Promise<AuthStatusPayload> {
   const mode = await resolveTransport()
   if (mode === 'desktop') {
-    const data = await rawJsonRequest<AuthStatusPayload>(`${DESKTOP_AUTH_URL}?action=status`, { method: 'GET' }, true)
-    if (!data.authenticated) {
-      saveStoredDesktopToken(undefined)
+    try {
+      const data = await rawJsonRequest<AuthStatusPayload>(`${DESKTOP_AUTH_URL}?action=status`, { method: 'GET' }, true)
+      if (!data.authenticated) {
+        saveStoredDesktopToken(undefined)
+      }
+      return data
+    } catch {
+      if (isNonHttpOrigin()) {
+        return {
+          enabled: false,
+          needsBootstrap: false,
+          authenticated: false,
+          user: null,
+          mode: 'desktop',
+          desktopUnsupported: true,
+        }
+      }
+      throw new Error('无法获取多租户服务状态')
     }
-    return data
   }
   return rawJsonRequest<AuthStatusPayload>(`${WEB_AUTH_BASE}/status`, { method: 'GET' }, false)
 }

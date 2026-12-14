@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AUTH_CHANGED_EVENT, fetchAuthStatus, type AuthStatusPayload } from './api.ts'
+import { DesktopUnsupportedNotice } from './DesktopUnsupportedNotice.tsx'
 import styles from './styles.module.css'
 import { AccountSettingsCard } from './UserBadge.tsx'
 
@@ -20,6 +21,10 @@ export function SetupCard() {
   }, [])
 
   if (!status) return null
+
+  if (status.desktopUnsupported) {
+    return <DesktopUnsupportedNotice compact />
+  }
 
   if (status.needsBootstrap) {
     return (
