@@ -4,6 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import {
   createMultiTenancyPolicy,
   installSessionCreateAccessGuard,
+  isPluginAllowedForUser,
   type RemoteAccessDeciderLike,
 } from './access/policy.ts'
 import { installSessionOwnershipHook, type SessionControllerLike } from './access/session-owner.ts'
@@ -38,6 +39,14 @@ import {
 } from './plugins/catalog.ts'
 import { installGlobalToolGuard } from './plugins/tool-governor.ts'
 import { TenantStore } from './store/tenant-store.ts'
+import {
+  PLUGIN_BRIDGE_SYMBOL,
+  isUserExpired,
+  type MultiTenancyBridge,
+  type MultiTenancyKnowledgePolicy,
+  type TenantUser,
+  type WeKnoraCatalogBridge,
+} from './store/types.ts'
 
 export const name = 'multi-tenancy'
 export const inject: string[] = []
@@ -101,6 +110,105 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
   let connectionRef: ConnectionLike | undefined
 
   const getDesktopActiveUser = () => (webServerRef ? undefined : guard.getDesktopActiveUser())
+
+  const isMultiTenancyActive = () => getConfig().enabled && store.hasAnyAdmin()
+
+  const getKnowledgePolicyForUser = (user: TenantUser | undefined): MultiTenancyKnowledgePolicy => {
+    if (!isMultiTenancyActive()) {
+      return {
+        active: false,
+        authenticated: true,
+        userId: '',
+        username: '',
+        role: 'none',
+        isAdmin: true,
+        pluginAllowed: true,
+        allowedKnowledgeBases: null,
+        allowWrite: true,
+      }
+    }
+    if (!user || user.disabled || isUserExpired(user)) {
+      return {
+        active: true,
+        authenticated: false,
+        userId: '',
+        username: '',
+        role: 'none',
+        isAdmin: false,
+        pluginAllowed: false,
+        allowedKnowledgeBases: [],
+        allowWrite: false,
+      }
+    }
+    if (user.role === 'admin') {
+      return {
+        active: true,
+        authenticated: true,
+        userId: user.id,
+        username: user.username,
+        role: 'admin',
+        isAdmin: true,
+        pluginAllowed: true,
+        allowedKnowledgeBases: null,
+        allowWrite: true,
+      }
+    }
+    const pluginAllowed = isPluginAllowedForUser(user, 'weknora-visual')
+    const allowedKbs = Array.isArray(user.allowedKnowledgeBases)
+      ? [...new Set(user.allowedKnowledgeBases.map((s) => String(s ?? '').trim()).filter(Boolean))]
+      : []
+    return {
+      active: true,
+      authenticated: true,
+      userId: user.id,
+      username: user.username,
+      role: 'user',
+      isAdmin: false,
+      pluginAllowed,
+      allowedKnowledgeBases: pluginAllowed ? allowedKbs : [],
+      allowWrite: pluginAllowed && Boolean(user.weknoraAllowWrite),
+    }
+  }
+
+  const resolveUserForSession = (sessionId: string): TenantUser | undefined => {
+    const cleanId = typeof sessionId === 'string' ? sessionId.trim() : ''
+    if (cleanId) {
+      const ownerId = store.getSessionOwner(cleanId)
+      if (ownerId) return store.getUserById(ownerId)
+    }
+    return getDesktopActiveUser()
+  }
+
+  const multiTenancyBridge: MultiTenancyBridge = {
+    isEnabled: isMultiTenancyActive,
+    resolveUserFromRequest: (request: Request) => guard.authenticateFetchRequest(request),
+    resolveUserForSession,
+    getKnowledgePolicyForUser,
+    getKnowledgePolicyForRequest: (request: Request) =>
+      getKnowledgePolicyForUser(guard.authenticateFetchRequest(request)),
+    getKnowledgePolicyForSession: (sessionId: string) =>
+      getKnowledgePolicyForUser(resolveUserForSession(sessionId)),
+  }
+
+  type SharedPluginBridge = {
+    multiTenancy?: MultiTenancyBridge
+    weknoraCatalog?: WeKnoraCatalogBridge
+  }
+  const getSharedBridge = (): SharedPluginBridge => {
+    const holder = globalThis as unknown as Record<symbol, SharedPluginBridge | undefined>
+    if (!holder[PLUGIN_BRIDGE_SYMBOL]) holder[PLUGIN_BRIDGE_SYMBOL] = {}
+    return holder[PLUGIN_BRIDGE_SYMBOL]!
+  }
+
+  ctx.effect(() => {
+    const bridge = getSharedBridge()
+    bridge.multiTenancy = multiTenancyBridge
+    return () => {
+      if (bridge.multiTenancy === multiTenancyBridge) {
+        delete bridge.multiTenancy
+      }
+    }
+  }, 'multi-tenancy: cross-plugin bridge')
 
   const provisionUserWorkspace = async (user: NonNullable<ReturnType<TenantStore['getUserById']>>) => {
     try {
@@ -184,6 +292,18 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
         registry: rootCtx?.registry,
         pluginDirs: [join(dataRoot, 'plugins'), join(dataRoot, 'local-plugins')],
       })
+    },
+    listKnowledgeBases: async () => {
+      const catalog = getSharedBridge().weknoraCatalog
+      if (!catalog || typeof catalog.listKnowledgeBases !== 'function') {
+        return { available: false, items: [] }
+      }
+      try {
+        const items = await catalog.listKnowledgeBases()
+        return { available: true, items: Array.isArray(items) ? items : [] }
+      } catch {
+        return { available: true, items: [] }
+      }
     },
   }
   const adminHandler = createAdminApiHandler(adminDeps)

@@ -7,6 +7,8 @@ export interface CreateUserInput {
     allowedModels?: string[];
     defaultModel?: string;
     allowedPlugins?: string[];
+    allowedKnowledgeBases?: string[];
+    weknoraAllowWrite?: boolean;
     allowedTools?: string[];
     deniedTools?: string[];
     allowShell?: boolean;
@@ -23,6 +25,8 @@ export interface UpdateUserInput {
     allowedModels?: string[];
     defaultModel?: string;
     allowedPlugins?: string[];
+    allowedKnowledgeBases?: string[];
+    weknoraAllowWrite?: boolean;
     allowedTools?: string[];
     deniedTools?: string[];
     allowShell?: boolean;

@@ -24,6 +24,10 @@ export interface TenantUser {
   defaultModel?: string
   /** 允许使用的插件/工具分组 ID 列表；null 表示继承默认策略 */
   allowedPlugins: string[]
+  /** 允许访问的 WeKnora 知识库空间 ID 白名单（仅普通子用户生效；空数组表示默认无权访问任何知识库） */
+  allowedKnowledgeBases?: string[]
+  /** 是否允许在已授权的 WeKnora 知识库中执行写入/上传/删除操作（需同时开启 WeKnora 插件全局写入） */
+  weknoraAllowWrite?: boolean
   /** 允许调用的工具白名单（为空时按 allowShell + deniedTools 决定） */
   allowedTools: string[]
   /** 显式禁止的工具黑名单 */
@@ -154,6 +158,45 @@ export const SHELL_TOOL_NAMES = new Set<string>([
 export function isUserExpired(user: { expiresAt?: number }, now = Date.now()): boolean {
   return typeof user.expiresAt === 'number' && Number.isFinite(user.expiresAt) && user.expiresAt > 0 && now >= user.expiresAt
 }
+
+export interface KnowledgeBaseCatalogItem {
+  id: string
+  name: string
+  description?: string
+  type?: string
+  knowledgeCount?: number
+}
+
+export interface MultiTenancyKnowledgePolicy {
+  /** 是否处于多租户生效管控状态；false 表示未启用多租户，完全不限制 */
+  readonly active: boolean
+  readonly authenticated: boolean
+  readonly userId: string
+  readonly username: string
+  readonly role: TenantRole | 'none'
+  readonly isAdmin: boolean
+  /** 是否允许使用 WeKnora 插件 */
+  readonly pluginAllowed: boolean
+  /** null 表示不限制（未启用多租户或管理员）；string[] 表示严格白名单（空数组 = 不允许任何库） */
+  readonly allowedKnowledgeBases: readonly string[] | null
+  /** 是否允许执行写入/上传/删除操作（管理员默认 true；普通子用户由 weknoraAllowWrite 决定） */
+  readonly allowWrite: boolean
+}
+
+export interface MultiTenancyBridge {
+  isEnabled(): boolean
+  resolveUserFromRequest(request: Request): TenantUser | undefined
+  resolveUserForSession(sessionId: string): TenantUser | undefined
+  getKnowledgePolicyForUser(user: TenantUser | undefined): MultiTenancyKnowledgePolicy
+  getKnowledgePolicyForRequest(request: Request): MultiTenancyKnowledgePolicy
+  getKnowledgePolicyForSession(sessionId: string): MultiTenancyKnowledgePolicy
+}
+
+export interface WeKnoraCatalogBridge {
+  listKnowledgeBases(signal?: AbortSignal): Promise<KnowledgeBaseCatalogItem[]>
+}
+
+export const PLUGIN_BRIDGE_SYMBOL = Symbol.for('dsh.plugin.bridge.v1')
 
 export function toPublicUser(user: TenantUser): TenantUserPublic {
   const { passwordHash: _passwordHash, ...rest } = user

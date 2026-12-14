@@ -213,6 +213,11 @@ export function AdminPanel() {
             <span className={styles.miniChip}>
               模型：{!me || me.allowedModels.length === 0 ? '全部可用' : `${me.allowedModels.length} 个白名单`}
             </span>
+            {me && (
+              <span className={styles.miniChip}>
+                知识库：{(me.allowedKnowledgeBases?.length ?? 0) === 0 ? '未授权' : `${me.allowedKnowledgeBases?.length ?? 0} 个空间`}
+              </span>
+            )}
             <span className={styles.miniChip}>
               日请求：{me?.quota.dailyRequests ? `${me.quota.dailyRequests} 次` : '不限'}
             </span>

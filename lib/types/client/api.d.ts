@@ -8,6 +8,8 @@ export interface ClientTenantUser {
     allowedModels: string[];
     defaultModel?: string;
     allowedPlugins: string[];
+    allowedKnowledgeBases?: string[];
+    weknoraAllowWrite?: boolean;
     allowedTools: string[];
     deniedTools: string[];
     allowShell: boolean;
@@ -88,6 +90,14 @@ export interface AdminOverviewPayload {
         name: string;
         enabled: boolean;
     }>;
+    weknoraAvailable?: boolean;
+    knowledgeBases?: Array<{
+        id: string;
+        name: string;
+        description?: string;
+        type?: string;
+        knowledgeCount?: number;
+    }>;
 }
 export interface AuthStatusPayload {
     enabled: boolean;
@@ -123,6 +133,8 @@ export declare function createTenantUser(input: {
     allowShell: boolean;
     allowedModels: string[];
     allowedPlugins: string[];
+    allowedKnowledgeBases?: string[];
+    weknoraAllowWrite?: boolean;
     allowedTools: string[];
     deniedTools: string[];
     expiresAt?: number | null;
@@ -140,6 +152,8 @@ export declare function updateTenantUser(userId: string, patch: Partial<{
     allowShell: boolean;
     allowedModels: string[];
     allowedPlugins: string[];
+    allowedKnowledgeBases: string[];
+    weknoraAllowWrite: boolean;
     allowedTools: string[];
     deniedTools: string[];
     expiresAt?: number | null;

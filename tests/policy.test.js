@@ -65,3 +65,39 @@ test('RBAC policy strictly isolates sessions/workspaces and blocks admin endpoin
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('TenantStore persists allowedKnowledgeBases and weknoraAllowWrite cleanly across reloads', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-mt-kb-'))
+  try {
+    const filePath = join(dir, 'store.json')
+    const store = new TenantStore(filePath)
+    await store.load()
+
+    const admin = await store.createUser({ username: 'admin', password: 'password123', role: 'admin' })
+    const alice = await store.createUser({
+      username: 'alice',
+      password: 'password123',
+      role: 'user',
+      allowedKnowledgeBases: ['kb-oa', ' kb-oa ', 'kb-hr'],
+      weknoraAllowWrite: false,
+    })
+
+    assert.deepEqual(admin.allowedKnowledgeBases, [])
+    assert.equal(admin.weknoraAllowWrite, true)
+    assert.deepEqual(alice.allowedKnowledgeBases, ['kb-oa', 'kb-hr'])
+    assert.equal(alice.weknoraAllowWrite, false)
+
+    await store.updateUser(alice.id, {
+      allowedKnowledgeBases: ['kb-pc9527'],
+      weknoraAllowWrite: true,
+    })
+
+    const reloaded = new TenantStore(filePath)
+    await reloaded.load()
+    const aliceAfter = reloaded.getUserById(alice.id)
+    assert.deepEqual(aliceAfter?.allowedKnowledgeBases, ['kb-pc9527'])
+    assert.equal(aliceAfter?.weknoraAllowWrite, true)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

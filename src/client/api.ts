@@ -8,6 +8,8 @@ export interface ClientTenantUser {
   allowedModels: string[]
   defaultModel?: string
   allowedPlugins: string[]
+  allowedKnowledgeBases?: string[]
+  weknoraAllowWrite?: boolean
   allowedTools: string[]
   deniedTools: string[]
   allowShell: boolean
@@ -65,6 +67,8 @@ export interface AdminOverviewPayload {
   tools: Array<{ name: string; description: string; category: string; highRisk: boolean }>
   models: Array<{ id: string; provider: string; model: string; label: string }>
   plugins: Array<{ id: string; name: string; enabled: boolean }>
+  weknoraAvailable?: boolean
+  knowledgeBases?: Array<{ id: string; name: string; description?: string; type?: string; knowledgeCount?: number }>
 }
 
 export interface AuthStatusPayload {
@@ -366,6 +370,8 @@ export async function createTenantUser(input: {
   allowShell: boolean
   allowedModels: string[]
   allowedPlugins: string[]
+  allowedKnowledgeBases?: string[]
+  weknoraAllowWrite?: boolean
   allowedTools: string[]
   deniedTools: string[]
   expiresAt?: number | null
@@ -404,6 +410,8 @@ export async function updateTenantUser(
     allowShell: boolean
     allowedModels: string[]
     allowedPlugins: string[]
+    allowedKnowledgeBases: string[]
+    weknoraAllowWrite: boolean
     allowedTools: string[]
     deniedTools: string[]
     expiresAt?: number | null

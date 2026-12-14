@@ -3,7 +3,7 @@ import { fetchJsonResponse, readJsonBody, sendJson } from '../auth/routes.ts'
 import type { MultiTenancyConfig } from '../config.ts'
 import type { ToolCatalogItem } from '../plugins/catalog.ts'
 import type { CreateUserInput, TenantStore, UpdateUserInput } from '../store/tenant-store.ts'
-import { toPublicUser, type LoginPageConfig, type TenantUser } from '../store/types.ts'
+import { toPublicUser, type KnowledgeBaseCatalogItem, type LoginPageConfig, type TenantUser } from '../store/types.ts'
 
 export const ADMIN_API_BASE_PATH = '/plugins/dsh-multi-tenancy/api'
 export const DESKTOP_ADMIN_ROUTE = '/api/dsh-multi-tenancy/admin'
@@ -19,12 +19,16 @@ export interface AdminRoutesDeps {
   listTools: () => ToolCatalogItem[]
   listModels: () => Promise<Array<{ id: string; provider: string; model: string; label: string }>>
   listPlugins: () => Promise<Array<{ id: string; name: string; enabled: boolean }>>
+  listKnowledgeBases?: () => Promise<{ available: boolean; items: KnowledgeBaseCatalogItem[] }>
 }
 
 async function buildOverviewPayload(deps: AdminRoutesDeps) {
-  const [models, plugins] = await Promise.all([
+  const [models, plugins, kbCatalog] = await Promise.all([
     deps.listModels().catch(() => []),
     deps.listPlugins().catch(() => []),
+    deps.listKnowledgeBases
+      ? deps.listKnowledgeBases().catch(() => ({ available: false, items: [] as KnowledgeBaseCatalogItem[] }))
+      : Promise.resolve({ available: false, items: [] as KnowledgeBaseCatalogItem[] }),
   ])
   const users = deps.store.listUsers().map((u) => ({
     ...toPublicUser(u),
@@ -51,6 +55,8 @@ async function buildOverviewPayload(deps: AdminRoutesDeps) {
     tools: deps.listTools(),
     models,
     plugins,
+    weknoraAvailable: kbCatalog.available,
+    knowledgeBases: kbCatalog.items,
   }
 }
 

@@ -214,6 +214,9 @@ export function TenantWorkbench() {
   const [draftMonthlyTok, setDraftMonthlyTok] = useState('0')
   const [draftPlugins, setDraftPlugins] = useState<string[]>([])
   const [draftCustomPluginsText, setDraftCustomPluginsText] = useState('')
+  const [draftKnowledgeBases, setDraftKnowledgeBases] = useState<string[]>([])
+  const [draftWeknoraAllowWrite, setDraftWeknoraAllowWrite] = useState(false)
+  const [kbSearch, setKbSearch] = useState('')
 
   const syncDraftFromUser = useCallback(
     (u: ClientTenantUser | undefined, installedPluginIds: Set<string>) => {
@@ -231,6 +234,8 @@ export function TenantWorkbench() {
       const custom = u.allowedPlugins.filter((p) => !installedPluginIds.has(p))
       setDraftPlugins(known)
       setDraftCustomPluginsText(custom.join('\n'))
+      setDraftKnowledgeBases([...(u.allowedKnowledgeBases ?? [])])
+      setDraftWeknoraAllowWrite(typeof u.weknoraAllowWrite === 'boolean' ? u.weknoraAllowWrite : u.role === 'admin')
     },
     [],
   )
@@ -629,6 +634,40 @@ export function TenantWorkbench() {
     }
   }
 
+  const filteredKnowledgeBases = useMemo(() => {
+    const q = kbSearch.trim().toLowerCase()
+    return (overview?.knowledgeBases ?? []).filter((kb) => {
+      if (!q) return true
+      return (
+        kb.name.toLowerCase().includes(q) ||
+        kb.id.toLowerCase().includes(q) ||
+        (kb.description ?? '').toLowerCase().includes(q)
+      )
+    })
+  }, [overview?.knowledgeBases, kbSearch])
+
+  const weknoraPluginId = useMemo(
+    () => (overview?.plugins ?? []).find((p) => p.id.includes('weknora'))?.id ?? null,
+    [overview?.plugins],
+  )
+
+  const showKnowledgeBaseSection = Boolean(
+    overview?.weknoraAvailable ||
+      weknoraPluginId ||
+      (overview?.knowledgeBases?.length ?? 0) > 0 ||
+      (selectedUser?.allowedKnowledgeBases?.length ?? 0) > 0,
+  )
+
+  const toggleKnowledgeBase = (kbId: string) => {
+    const exists = draftKnowledgeBases.includes(kbId)
+    const next = exists ? draftKnowledgeBases.filter((id) => id !== kbId) : [...draftKnowledgeBases, kbId]
+    setDraftKnowledgeBases(next)
+    // 勾选知识库空间时自动勾选 WeKnora 插件，避免管理员漏开插件白名单
+    if (!exists && weknoraPluginId && !draftPlugins.includes(weknoraPluginId)) {
+      setDraftPlugins([...draftPlugins, weknoraPluginId])
+    }
+  }
+
   const handleSavePlugins = async () => {
     if (!selectedUser) return
     setSubmitting(true)
@@ -638,11 +677,13 @@ export function TenantWorkbench() {
       const merged = Array.from(new Set([...draftPlugins, ...parseListInput(draftCustomPluginsText)]))
       await updateTenantUser(selectedUser.id, {
         allowedPlugins: merged,
+        allowedKnowledgeBases: draftKnowledgeBases,
+        weknoraAllowWrite: draftWeknoraAllowWrite,
       })
-      setNotice(`已保存 ${selectedUser.displayName} 的插件开放范围`)
+      setNotice(`已保存 ${selectedUser.displayName} 的插件与知识库空间授权`)
       await load()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存插件权限失败')
+      setError(err instanceof Error ? err.message : '保存插件与知识库授权失败')
     } finally {
       setSubmitting(false)
     }
@@ -1539,18 +1580,26 @@ export function TenantWorkbench() {
         {/* ===== 页签 4：插件开放范围 ===== */}
         {activeTab === 'plugins' && (
           <div className={styles.wbSplit}>
-            {renderUserPicker((u) =>
-              u.allowedPlugins.length === 0 ? '未额外开放' : `${u.allowedPlugins.length} 项`,
-            )}
+            {renderUserPicker((u) => {
+              const pluginLabel = u.allowedPlugins.length === 0 ? '未额外开放' : `${u.allowedPlugins.length} 插件`
+              if (!showKnowledgeBaseSection) return pluginLabel
+              const kbLabel =
+                u.role === 'admin'
+                  ? '全库'
+                  : (u.allowedKnowledgeBases?.length ?? 0) === 0
+                    ? '0 库'
+                    : `${u.allowedKnowledgeBases?.length ?? 0} 库`
+              return `${pluginLabel} · ${kbLabel}`
+            })}
             {selectedUser ? (
               <div className={styles.wbDetailCard}>
                 <div className={styles.headerRow}>
                   <div>
                     <h3 className={styles.title}>
-                      {selectedUser.displayName} ({selectedUser.username}) · 插件开放范围
+                      {selectedUser.displayName} ({selectedUser.username}) · 插件与知识库授权
                     </h3>
                     <p className={styles.subtitle}>
-                      选择向该成员开放的已安装扩展插件与 Remote 动作命名空间（如 WeKnora 知识库等）。
+                      选择向该成员开放的已安装扩展插件、Remote 动作命名空间以及 WeKnora 知识库空间授权。
                     </p>
                   </div>
                   <button
@@ -1559,7 +1608,7 @@ export function TenantWorkbench() {
                     onClick={() => void handleSavePlugins()}
                     disabled={submitting}
                   >
-                    {submitting ? '保存中…' : '保存插件开放范围'}
+                    {submitting ? '保存中…' : '保存插件与知识库授权'}
                   </button>
                 </div>
 
@@ -1612,6 +1661,125 @@ export function TenantWorkbench() {
                     <p className={styles.subtitle}>当前未检测到可扩展的第三方插件列表，可在下方手动添加 Remote 动作白名单。</p>
                   )}
                 </div>
+
+                {showKnowledgeBaseSection && (
+                  <div className={styles.wbSection}>
+                    <div className={styles.headerRow} style={{ marginBottom: 10 }}>
+                      <div>
+                        <h4 className={styles.wbSectionTitle}>
+                          WeKnora 知识库空间授权（
+                          {selectedUser.role === 'admin'
+                            ? '管理员 · 全部空间可用'
+                            : `已授权 ${draftKnowledgeBases.length}/${overview?.knowledgeBases?.length ?? 0} 个空间`}
+                          ）
+                        </h4>
+                        <span className={styles.subtitle}>
+                          {selectedUser.role === 'admin'
+                            ? '系统管理员默认拥有全部 WeKnora 知识库空间的读写及插件配置权限。'
+                            : '按最小权限原则：未勾选任何知识库空间时，该成员将无法查看、检索或问答任何知识库。'}
+                        </span>
+                      </div>
+                      {selectedUser.role !== 'admin' && (overview?.knowledgeBases?.length ?? 0) > 0 && (
+                        <div className={styles.btnRow}>
+                          {(overview?.knowledgeBases?.length ?? 0) > 4 && (
+                            <input
+                              className={styles.wbSearch}
+                              style={{ minWidth: 160, height: 28 }}
+                              placeholder="搜索知识库名称…"
+                              value={kbSearch}
+                              onChange={(e) => setKbSearch(e.target.value)}
+                            />
+                          )}
+                          <button
+                            type="button"
+                            className={styles.btn}
+                            onClick={() => {
+                              const allIds = filteredKnowledgeBases.map((kb) => kb.id)
+                              setDraftKnowledgeBases(Array.from(new Set([...draftKnowledgeBases, ...allIds])))
+                              if (allIds.length > 0 && weknoraPluginId && !draftPlugins.includes(weknoraPluginId)) {
+                                setDraftPlugins([...draftPlugins, weknoraPluginId])
+                              }
+                            }}
+                          >
+                            全选当前
+                          </button>
+                          <button type="button" className={styles.btn} onClick={() => setDraftKnowledgeBases([])}>
+                            清空授权
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {selectedUser.role !== 'admin' && (
+                      <>
+                        {filteredKnowledgeBases.length > 0 ? (
+                          <div className={styles.wbPluginGrid}>
+                            {filteredKnowledgeBases.map((kb) => {
+                              const checked = draftKnowledgeBases.includes(kb.id)
+                              return (
+                                <label
+                                  key={kb.id}
+                                  className={`${styles.wbPluginCard} ${checked ? styles.wbPluginCardActive : ''}`}
+                                  title={kb.description ? `${kb.name}\n${kb.description}` : kb.name}
+                                >
+                                  <div style={{ minWidth: 0, flex: 1 }}>
+                                    <div className={styles.ellipsis} style={{ fontWeight: 600, fontSize: 12.5 }}>
+                                      {kb.name}
+                                    </div>
+                                    <div className={`${styles.mono} ${styles.ellipsis}`}>{kb.id}</div>
+                                    <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                      {kb.type && (
+                                        <span className={`${styles.badge} ${styles.badgeMuted}`}>
+                                          {kb.type === 'faq' ? 'FAQ 库' : '文档库'}
+                                        </span>
+                                      )}
+                                      {typeof kb.knowledgeCount === 'number' && (
+                                        <span className={`${styles.badge} ${styles.badgeMuted}`}>
+                                          {kb.knowledgeCount} 篇
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleKnowledgeBase(kb.id)}
+                                  />
+                                </label>
+                              )
+                            })}
+                          </div>
+                        ) : (
+                          <p className={styles.subtitle}>
+                            {overview?.weknoraAvailable
+                              ? '未检测到可用知识库空间，请先在「设置 → WeKnora 知识库」完成服务地址与 API Key 配置。'
+                              : '当前未连接到 WeKnora 知识库插件服务。'}
+                          </p>
+                        )}
+
+                        <label
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            marginTop: 12,
+                            fontSize: 12.5,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={draftWeknoraAllowWrite}
+                            onChange={(e) => setDraftWeknoraAllowWrite(e.target.checked)}
+                          />
+                          <span>
+                            允许在已授权知识库内写入（上传文件 / 网页导入 / 笔记入库 / 标签管理与删除；同时受全局只读保护约束）
+                          </span>
+                        </label>
+                      </>
+                    )}
+                  </div>
+                )}
 
                 <div className={styles.wbSection}>
                   <div className={styles.field}>

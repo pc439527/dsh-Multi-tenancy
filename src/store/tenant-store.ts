@@ -26,6 +26,8 @@ export interface CreateUserInput {
   allowedModels?: string[]
   defaultModel?: string
   allowedPlugins?: string[]
+  allowedKnowledgeBases?: string[]
+  weknoraAllowWrite?: boolean
   allowedTools?: string[]
   deniedTools?: string[]
   allowShell?: boolean
@@ -43,6 +45,8 @@ export interface UpdateUserInput {
   allowedModels?: string[]
   defaultModel?: string
   allowedPlugins?: string[]
+  allowedKnowledgeBases?: string[]
+  weknoraAllowWrite?: boolean
   allowedTools?: string[]
   deniedTools?: string[]
   allowShell?: boolean
@@ -96,12 +100,26 @@ export class TenantStore {
       const raw = await readFile(this.filePath, 'utf8')
       const parsed = JSON.parse(raw) as Partial<TenantStoreData>
       if (parsed && parsed.version === 1 && typeof parsed.signingSecret === 'string' && parsed.users) {
+        const normalizedUsers: Record<string, TenantUser> = {}
+        for (const [uid, rawUser] of Object.entries(parsed.users)) {
+          if (!rawUser || typeof rawUser !== 'object') continue
+          normalizedUsers[uid] = {
+            ...rawUser,
+            allowedKnowledgeBases: Array.isArray(rawUser.allowedKnowledgeBases)
+              ? [...new Set(rawUser.allowedKnowledgeBases.map((s) => String(s ?? '').trim()).filter(Boolean))]
+              : [],
+            weknoraAllowWrite:
+              typeof rawUser.weknoraAllowWrite === 'boolean'
+                ? rawUser.weknoraAllowWrite
+                : rawUser.role === 'admin',
+          }
+        }
         this.data = {
           version: 1,
           signingSecret: parsed.signingSecret,
           ...(typeof parsed.enabledOverride === 'boolean' ? { enabledOverride: parsed.enabledOverride } : {}),
           ...(parsed.loginPage && typeof parsed.loginPage === 'object' ? { loginPage: parsed.loginPage } : {}),
-          users: parsed.users ?? {},
+          users: normalizedUsers,
           sessionOwners: parsed.sessionOwners ?? {},
           workspaceOwners: parsed.workspaceOwners ?? {},
           dailyUsage: parsed.dailyUsage ?? {},
@@ -260,6 +278,11 @@ export class TenantStore {
       allowedModels: [...(input.allowedModels ?? [])],
       ...(input.defaultModel ? { defaultModel: input.defaultModel } : {}),
       allowedPlugins: [...(input.allowedPlugins ?? [])],
+      allowedKnowledgeBases: [
+        ...new Set((input.allowedKnowledgeBases ?? []).map((s) => String(s ?? '').trim()).filter(Boolean)),
+      ],
+      weknoraAllowWrite:
+        typeof input.weknoraAllowWrite === 'boolean' ? input.weknoraAllowWrite : role === 'admin',
       allowedTools: [...(input.allowedTools ?? [])],
       deniedTools: [...(input.deniedTools ?? [])],
       allowShell: input.allowShell ?? (role === 'admin'),
@@ -313,6 +336,14 @@ export class TenantStore {
       existing.defaultModel = patch.defaultModel || undefined
     }
     if (patch.allowedPlugins !== undefined) existing.allowedPlugins = [...patch.allowedPlugins]
+    if (patch.allowedKnowledgeBases !== undefined) {
+      existing.allowedKnowledgeBases = [
+        ...new Set(patch.allowedKnowledgeBases.map((s) => String(s ?? '').trim()).filter(Boolean)),
+      ]
+    }
+    if (patch.weknoraAllowWrite !== undefined) {
+      existing.weknoraAllowWrite = Boolean(patch.weknoraAllowWrite)
+    }
     if (patch.allowedTools !== undefined) existing.allowedTools = [...patch.allowedTools]
     if (patch.deniedTools !== undefined) existing.deniedTools = [...patch.deniedTools]
     if (patch.allowShell !== undefined) existing.allowShell = patch.allowShell

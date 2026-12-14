@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { MultiTenancyConfig } from '../config.ts';
 import type { ToolCatalogItem } from '../plugins/catalog.ts';
 import type { TenantStore } from '../store/tenant-store.ts';
-import { type TenantUser } from '../store/types.ts';
+import { type KnowledgeBaseCatalogItem, type TenantUser } from '../store/types.ts';
 export declare const ADMIN_API_BASE_PATH = "/plugins/dsh-multi-tenancy/api";
 export declare const DESKTOP_ADMIN_ROUTE = "/api/dsh-multi-tenancy/admin";
 export interface AdminRoutesDeps {
@@ -25,6 +25,10 @@ export interface AdminRoutesDeps {
         name: string;
         enabled: boolean;
     }>>;
+    listKnowledgeBases?: () => Promise<{
+        available: boolean;
+        items: KnowledgeBaseCatalogItem[];
+    }>;
 }
 export declare function createAdminApiHandler(deps: AdminRoutesDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 /**
