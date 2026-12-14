@@ -128,6 +128,18 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
     res.end(req.method === 'HEAD' ? undefined : html)
   }
 
+  function enrichSelfUser(user: TenantUser) {
+    const summary = deps.store.getUsageSummary(user.id)
+    return {
+      ...toPublicUser(user),
+      sessionCount: deps.store.listSessionIdsForUser(user.id).length,
+      usage: {
+        ...summary,
+        trend: deps.store.getUsageTrend(14, user.id),
+      },
+    }
+  }
+
   const handleAuthPrefix = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname
     const subPath = pathname.slice(AUTH_BASE_PATH.length)
@@ -141,7 +153,7 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
         enabled: cfg.enabled,
         needsBootstrap,
         authenticated: Boolean(user),
-        user: user ? toPublicUser(user) : null,
+        user: user ? enrichSelfUser(user) : null,
       })
       return
     }
@@ -152,7 +164,7 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
         sendJson(res, 401, { ok: false, error: '未登录' })
         return
       }
-      sendJson(res, 200, { ok: true, user: toPublicUser(user) })
+      sendJson(res, 200, { ok: true, user: enrichSelfUser(user) })
       return
     }
 
@@ -316,7 +328,7 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
           enabled: cfg.enabled,
           needsBootstrap,
           authenticated: Boolean(user),
-          user: user ? toPublicUser(user) : null,
+          user: user ? enrichSelfUser(user) : null,
           mode: 'desktop',
         })
       }
@@ -325,7 +337,7 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
         if (!user) {
           return fetchJsonResponse(401, { ok: false, error: '未登录' })
         }
-        return fetchJsonResponse(200, { ok: true, user: toPublicUser(user), mode: 'desktop' })
+        return fetchJsonResponse(200, { ok: true, user: enrichSelfUser(user), mode: 'desktop' })
       }
       return fetchJsonResponse(404, { ok: false, error: 'Not Found' })
     }

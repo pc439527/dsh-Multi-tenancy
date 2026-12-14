@@ -823,14 +823,32 @@ export function TenantWorkbench() {
     )
   }
 
-  // 普通子用户视图：展示账号操作（改密/退出登录）与个人配额、授权范围
+  // 普通子用户视图：展示账号操作（改密/退出登录）、个人配额进度、用量统计与近 14 天趋势
   if (authStatus.user?.role !== 'admin') {
     const me = authStatus.user
     const exp = getExpiryMeta(me?.expiresAt)
+    const daily = me?.usage?.daily ?? { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+    const monthlyTokens = me?.usage?.monthlyTokens ?? 0
+    const trend = me?.usage?.trend ?? []
+    const dailyReqLimit = me?.quota.dailyRequests ?? 0
+    const dailyTokenLimit = me?.quota.dailyTokens ?? 0
+    const monthlyTokenLimit = me?.quota.monthlyTokens ?? 0
+    const reqPct = usageRatio(daily.requests, dailyReqLimit)
+    const dailyTokenPct = usageRatio(daily.totalTokens, dailyTokenLimit)
+    const monthlyTokenPct = usageRatio(monthlyTokens, monthlyTokenLimit)
+    const remainingReqs = dailyReqLimit > 0 ? Math.max(0, dailyReqLimit - daily.requests) : null
+    const remainingDailyTokens = dailyTokenLimit > 0 ? Math.max(0, dailyTokenLimit - daily.totalTokens) : null
+    const remainingMonthlyTokens = monthlyTokenLimit > 0 ? Math.max(0, monthlyTokenLimit - monthlyTokens) : null
+
     return (
       <div className={styles.workbench}>
         <div className={styles.wbHeader}>
           <div className={styles.wbBrand}>我的账号与配额</div>
+          <div className={styles.wbHeaderRight}>
+            <button type="button" className={styles.btn} onClick={() => void load()} disabled={loading}>
+              {loading ? '刷新中…' : '刷新'}
+            </button>
+          </div>
         </div>
         <div className={styles.wbBody}>
           <AccountSettingsCard
@@ -839,35 +857,102 @@ export function TenantWorkbench() {
           />
           <div className={styles.wbStats}>
             <div className={styles.wbStatCard}>
-              <span className={styles.wbStatLabel}>当前账号</span>
-              <span className={styles.wbStatValue}>{me?.displayName}</span>
+              <span className={styles.wbStatLabel}>今日 API 调用</span>
+              <span className={styles.wbStatValue}>{daily.requests} 次</span>
               <span className={styles.wbStatSub}>
-                {me?.username} · 有效期：{exp.label}
+                {dailyReqLimit > 0
+                  ? `上限 ${dailyReqLimit} 次 · 剩余 ${remainingReqs} 次`
+                  : '日请求次数不限'}
               </span>
             </div>
             <div className={styles.wbStatCard}>
-              <span className={styles.wbStatLabel}>本地 Shell 权限</span>
-              <span className={styles.wbStatValue}>{me?.allowShell ? '已开放' : '已禁用'}</span>
-              <span className={styles.wbStatSub}>由管理员统一管控</span>
+              <span className={styles.wbStatLabel}>今日 Token 消耗</span>
+              <span className={styles.wbStatValue}>{formatNumber(daily.totalTokens)}</span>
+              <span className={styles.wbStatSub}>
+                输入 {formatNumber(daily.inputTokens)} · 输出 {formatNumber(daily.outputTokens)}
+              </span>
             </div>
             <div className={styles.wbStatCard}>
-              <span className={styles.wbStatLabel}>可用模型范围</span>
+              <span className={styles.wbStatLabel}>本月累计消耗</span>
+              <span className={styles.wbStatValue}>{formatNumber(monthlyTokens)}</span>
+              <span className={styles.wbStatSub}>
+                {monthlyTokenLimit > 0
+                  ? `月上限 ${formatNumber(monthlyTokenLimit)} · 剩余 ${formatNumber(remainingMonthlyTokens ?? 0)}`
+                  : '月 Token 额度不限'}
+              </span>
+            </div>
+            <div className={styles.wbStatCard}>
+              <span className={styles.wbStatLabel}>授权与权限</span>
               <span className={styles.wbStatValue}>
                 {!me || me.allowedModels.length === 0 ? '全部模型' : `${me.allowedModels.length} 个模型`}
               </span>
-              <span className={styles.wbStatSub}>API 凭证由管理员统一托管</span>
-            </div>
-            <div className={styles.wbStatCard}>
-              <span className={styles.wbStatLabel}>配额上限</span>
-              <span className={styles.wbStatValue}>
-                {me?.quota.dailyRequests ? `${me.quota.dailyRequests} 次/日` : '不限次数'}
-              </span>
               <span className={styles.wbStatSub}>
-                日 Token: {me?.quota.dailyTokens ? formatNumber(me.quota.dailyTokens) : '不限'} · 月 Token:{' '}
-                {me?.quota.monthlyTokens ? formatNumber(me.quota.monthlyTokens) : '不限'}
+                Shell {me?.allowShell ? '已开放' : '已禁用'} · {me?.sessionCount ?? 0} 会话
               </span>
             </div>
           </div>
+
+          <div className={styles.card}>
+            <div className={styles.headerRow} style={{ marginBottom: 12 }}>
+              <strong style={{ fontSize: 13 }}>个人额度使用情况</strong>
+              <span className={styles.subtitle}>配额由管理员统一分配与调整</span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div>
+                <div className={styles.headerRow} style={{ marginBottom: 6 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 500 }}>今日请求次数</span>
+                  <span className={styles.subtitle}>
+                    {daily.requests} / {dailyReqLimit > 0 ? `${dailyReqLimit} 次（已用 ${reqPct}%）` : '不限'}
+                  </span>
+                </div>
+                <div className={styles.wbProgressTrack} style={{ width: '100%' }}>
+                  <div
+                    className={progressClass(reqPct)}
+                    style={{ width: `${dailyReqLimit > 0 ? reqPct : daily.requests > 0 ? 12 : 0}%` }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className={styles.headerRow} style={{ marginBottom: 6 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 500 }}>今日 Token 额度</span>
+                  <span className={styles.subtitle}>
+                    {formatNumber(daily.totalTokens)} /{' '}
+                    {dailyTokenLimit > 0
+                      ? `${formatNumber(dailyTokenLimit)}（已用 ${dailyTokenPct}% · 剩余 ${formatNumber(remainingDailyTokens ?? 0)}）`
+                      : '不限'}
+                  </span>
+                </div>
+                <div className={styles.wbProgressTrack} style={{ width: '100%' }}>
+                  <div
+                    className={progressClass(dailyTokenPct)}
+                    style={{ width: `${dailyTokenLimit > 0 ? dailyTokenPct : daily.totalTokens > 0 ? 12 : 0}%` }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className={styles.headerRow} style={{ marginBottom: 6 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 500 }}>本月 Token 额度</span>
+                  <span className={styles.subtitle}>
+                    {formatNumber(monthlyTokens)} /{' '}
+                    {monthlyTokenLimit > 0
+                      ? `${formatNumber(monthlyTokenLimit)}（已用 ${monthlyTokenPct}% · 剩余 ${formatNumber(remainingMonthlyTokens ?? 0)}）`
+                      : '不限'}
+                  </span>
+                </div>
+                <div className={styles.wbProgressTrack} style={{ width: '100%' }}>
+                  <div
+                    className={progressClass(monthlyTokenPct)}
+                    style={{ width: `${monthlyTokenLimit > 0 ? monthlyTokenPct : monthlyTokens > 0 ? 12 : 0}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {trend.length > 0 && <UsageTrendChart title="我的用量趋势" series={trend} />}
+
           {me?.workspaceDir && (
             <div className={styles.card}>
               <strong>专属隔离工作区</strong>

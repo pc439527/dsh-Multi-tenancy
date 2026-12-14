@@ -6,6 +6,7 @@ import test from 'node:test'
 import { installSettingsDescribeGuard } from '../lib/access/policy.js'
 import { installSessionOwnershipHook } from '../lib/access/session-owner.js'
 import { TenantConnectionGuard } from '../lib/auth/connection-guard.js'
+import { createAuthHandlers } from '../lib/auth/routes.js'
 import { resolveConfig } from '../lib/config.js'
 import { installModelGovernanceHook } from '../lib/llm/model-governor.js'
 import { TenantStore } from '../lib/store/tenant-store.js'
@@ -239,5 +240,48 @@ test('installModelGovernanceHook filters DSH 0.3 modelController.catalog(), rewr
       subResult.failures.map((f) => f.id),
       ['openai'],
     )
+  })
+})
+
+test('auth /status and /me include personal usage summary, 14-day trend, and sessionCount for sub-users', async () => {
+  await withTempStore(async (store) => {
+    const alice = await store.createUser({
+      username: 'alice',
+      password: 'password123',
+      role: 'user',
+      quota: { dailyRequests: 100, dailyTokens: 50000, monthlyTokens: 500000 },
+    })
+    await store.bindSessionOwner('sess-a1', alice.id)
+    await store.bindSessionOwner('sess-a2', alice.id)
+    await store.recordUsage(alice.id, 1200, 800)
+
+    const handlers = createAuthHandlers({
+      store,
+      getConfig: () => resolveConfig({ enabled: true }),
+      isSecure: () => false,
+      authenticateRequest: () => alice,
+      authenticateFetchRequest: () => alice,
+      onUserRevoked: () => {},
+    })
+
+    let statusBody = ''
+    await handlers.handleAuthPrefix(
+      { method: 'GET', url: '/plugins/dsh-multi-tenancy/auth/status', headers: {} },
+      {
+        writeHead() {},
+        end(chunk) {
+          statusBody = String(chunk ?? '')
+        },
+      },
+    )
+    const parsed = JSON.parse(statusBody)
+    assert.equal(parsed.authenticated, true)
+    assert.equal(parsed.user.sessionCount, 2)
+    assert.equal(parsed.user.usage.daily.requests, 1)
+    assert.equal(parsed.user.usage.daily.inputTokens, 1200)
+    assert.equal(parsed.user.usage.daily.outputTokens, 800)
+    assert.equal(parsed.user.usage.daily.totalTokens, 2000)
+    assert.equal(parsed.user.usage.monthlyTokens, 2000)
+    assert.equal(parsed.user.usage.trend.length, 14)
   })
 })
