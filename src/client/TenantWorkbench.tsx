@@ -7,6 +7,7 @@ import {
   deleteTenantUser,
   fetchAdminOverview,
   fetchAuthStatus,
+  fetchFeedbackList,
   isDesktopTransport,
   loginWithPassword,
   revokeTenantUser,
@@ -18,12 +19,13 @@ import {
 } from './api.ts'
 import { AuditLogsTab } from './AuditLogsTab.tsx'
 import { DesktopUnsupportedNotice } from './DesktopUnsupportedNotice.tsx'
+import { AdminFeedbackTab, SubUserFeedbackTab } from './FeedbackTab.tsx'
 import { LoginPageSettingsTab } from './LoginPageSettingsTab.tsx'
 import styles from './styles.module.css'
 import { UsageTrendChart } from './UsageTrendChart.tsx'
 import { AccountSettingsCard } from './UserBadge.tsx'
 
-type WorkbenchTab = 'users' | 'permissions' | 'quotas' | 'plugins' | 'login-page' | 'audit'
+type WorkbenchTab = 'users' | 'permissions' | 'quotas' | 'plugins' | 'login-page' | 'feedback' | 'audit'
 
 interface RowMenuState {
   user: ClientTenantUser
@@ -158,6 +160,8 @@ function getExpiryMeta(expiresAt?: number): { label: string; kind: 'none' | 'exp
 
 export function TenantWorkbench() {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('users')
+  const [subUserTab, setSubUserTab] = useState<'quota' | 'feedback'>('quota')
+  const [openFeedbackCount, setOpenFeedbackCount] = useState(0)
   const [authStatus, setAuthStatus] = useState<AuthStatusPayload | null>(null)
   const [overview, setOverview] = useState<AdminOverviewPayload | null>(null)
   const [loading, setLoading] = useState(true)
@@ -250,6 +254,9 @@ export function TenantWorkbench() {
       if (status.authenticated && status.user?.role === 'admin') {
         const data = await fetchAdminOverview()
         setOverview(data)
+        void fetchFeedbackList()
+          .then((res) => setOpenFeedbackCount(res.openCount))
+          .catch(() => {})
         const installedSet = new Set(data.plugins.map((p) => p.id))
         setSelectedUserId((prev) => {
           const exists = prev && data.users.some((u) => u.id === prev)
@@ -843,7 +850,29 @@ export function TenantWorkbench() {
     return (
       <div className={styles.workbench}>
         <div className={styles.wbHeader}>
-          <div className={styles.wbBrand}>我的账号与配额</div>
+          <div className={styles.wbHeaderLeft}>
+            <div className={styles.wbBrand}>我的账号与配额</div>
+            <div className={styles.wbTabs} role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subUserTab === 'quota'}
+                className={`${styles.wbTab} ${subUserTab === 'quota' ? styles.wbTabActive : ''}`}
+                onClick={() => setSubUserTab('quota')}
+              >
+                账号与配额
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subUserTab === 'feedback'}
+                className={`${styles.wbTab} ${subUserTab === 'feedback' ? styles.wbTabActive : ''}`}
+                onClick={() => setSubUserTab('feedback')}
+              >
+                问题反馈
+              </button>
+            </div>
+          </div>
           <div className={styles.wbHeaderRight}>
             <button type="button" className={styles.btn} onClick={() => void load()} disabled={loading}>
               {loading ? '刷新中…' : '刷新'}
@@ -851,10 +880,14 @@ export function TenantWorkbench() {
           </div>
         </div>
         <div className={styles.wbBody}>
-          <AccountSettingsCard
-            user={me}
-            description={`${me?.username ?? ''} · 有效期：${exp.label}`}
-          />
+          {subUserTab === 'feedback' ? (
+            <SubUserFeedbackTab />
+          ) : (
+            <>
+              <AccountSettingsCard
+                user={me}
+                description={`${me?.username ?? ''} · 有效期：${exp.label}`}
+              />
           <div className={styles.wbStats}>
             <div className={styles.wbStatCard}>
               <span className={styles.wbStatLabel}>今日 API 调用</span>
@@ -959,6 +992,8 @@ export function TenantWorkbench() {
               <p className={styles.mono} style={{ margin: '6px 0 0', wordBreak: 'break-all' }}>{me.workspaceDir}</p>
             </div>
           )}
+            </>
+          )}
         </div>
       </div>
     )
@@ -1023,6 +1058,7 @@ export function TenantWorkbench() {
                 ['quotas', 'API 与额度'],
                 ['plugins', '插件开放范围'],
                 ['login-page', '登录页配置'],
+                ['feedback', '用户反馈'],
                 ['audit', '安全审计'],
               ] as const
             ).map(([key, label]) => (
@@ -1039,6 +1075,9 @@ export function TenantWorkbench() {
                 }}
               >
                 {label}
+                {key === 'feedback' && openFeedbackCount > 0 && (
+                  <span className={styles.fbTabBadge}>{openFeedbackCount}</span>
+                )}
               </button>
             ))}
           </div>
@@ -1916,7 +1955,22 @@ export function TenantWorkbench() {
           />
         )}
 
-        {/* ===== 页签 6：安全审计日志 ===== */}
+        {/* ===== 页签 6：用户反馈 ===== */}
+        {activeTab === 'feedback' && (
+          <AdminFeedbackTab
+            onOpenCountChange={setOpenFeedbackCount}
+            onError={(msg) => {
+              setNotice(null)
+              setError(msg)
+            }}
+            onNotice={(msg) => {
+              setError(null)
+              setNotice(msg)
+            }}
+          />
+        )}
+
+        {/* ===== 页签 7：安全审计日志 ===== */}
         {activeTab === 'audit' && <AuditLogsTab logs={overview?.auditLogs ?? []} />}
       </div>
 

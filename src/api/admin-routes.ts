@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { resolveClientIp } from '../auth/client-ip.ts'
 import { fetchJsonResponse, readJsonBody, sendJson } from '../auth/routes.ts'
 import type { MultiTenancyConfig } from '../config.ts'
 import type { ToolCatalogItem } from '../plugins/catalog.ts'
@@ -95,7 +96,7 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
           action: 'config_changed',
           actorUsername: actor.username,
           detail: body.enabled ? '启用多租户全局拦截' : '临时停用多租户全局拦截',
-          ip: req.socket?.remoteAddress,
+          ip: resolveClientIp(req),
           ok: true,
         })
         sendJson(res, 200, { ok: true, enabled: body.enabled })
@@ -114,7 +115,7 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
           action: 'login_page_updated',
           actorUsername: actor.username,
           detail: `更新登录页配置（主题：${saved.theme}）`,
-          ip: req.socket?.remoteAddress,
+          ip: resolveClientIp(req),
           ok: true,
         })
         sendJson(res, 200, { ok: true, loginPage: saved })
@@ -136,7 +137,7 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
           actorUsername: actor.username,
           targetUsername: created.username,
           detail: `创建${created.role === 'admin' ? '管理员' : '子用户'}（Shell: ${created.allowShell ? '开' : '关'}）`,
-          ip: req.socket?.remoteAddress,
+          ip: resolveClientIp(req),
           ok: true,
         })
         sendJson(res, 201, { ok: true, user: toPublicUser(created) })
@@ -161,7 +162,7 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
             actorUsername: actor.username,
             targetUsername: updated.username,
             detail: '强制下线并吊销全部活跃会话',
-            ip: req.socket?.remoteAddress,
+            ip: resolveClientIp(req),
             ok: true,
           })
           sendJson(res, 200, { ok: true, user: toPublicUser(updated) })
@@ -187,7 +188,7 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
             actorUsername: actor.username,
             targetUsername: updated.username,
             detail: `更新字段：${changedFields.join(', ') || '无'}`,
-            ip: req.socket?.remoteAddress,
+            ip: resolveClientIp(req),
             ok: true,
           })
           sendJson(res, 200, { ok: true, user: toPublicUser(updated) })
@@ -208,7 +209,7 @@ export function createAdminApiHandler(deps: AdminRoutesDeps) {
             actorUsername: actor.username,
             targetUsername: target?.username ?? userId,
             detail: '删除成员账号',
-            ip: req.socket?.remoteAddress,
+            ip: resolveClientIp(req),
             ok: true,
           })
           sendJson(res, 200, { ok: true })

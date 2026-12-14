@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { MultiTenancyConfig } from '../config.ts'
 import type { TenantStore } from '../store/tenant-store.ts'
 import { toPublicUser, type TenantUser } from '../store/types.ts'
+import { resolveClientIp } from './client-ip.ts'
 import { encodeSessionCookie, formatClearCookie, formatSetCookie } from './cookie.ts'
 import { renderLoginPageHtml } from './login-page.ts'
 
@@ -77,7 +78,7 @@ export function createAuthHandlers(deps: AuthRoutesDeps) {
   const attempts = new Map<string, LoginAttemptState>()
 
   function clientKey(req: IncomingMessage): string {
-    return req.socket?.remoteAddress ?? 'unknown'
+    return resolveClientIp(req)
   }
 
   function checkRateLimit(key: string): boolean {

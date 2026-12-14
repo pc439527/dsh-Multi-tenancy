@@ -24,6 +24,7 @@ import {
   createAdminApiHandler,
   createDesktopAdminFetchHandler,
 } from './api/admin-routes.ts'
+import { FEEDBACK_API_BASE_PATH, createFeedbackApiHandler } from './api/feedback-routes.ts'
 import { TenantConnectionGuard, type ConnectionLike, type RemoteAccessLike } from './auth/connection-guard.ts'
 import { AUTH_BASE_PATH, DESKTOP_AUTH_ROUTE, createAuthHandlers } from './auth/routes.ts'
 import { Config, resolveConfig, type MultiTenancyConfig } from './config.ts'
@@ -41,6 +42,7 @@ import {
 } from './plugins/catalog.ts'
 import { installGlobalToolGuard } from './plugins/tool-governor.ts'
 import { detectDesktopHost } from './runtime-env.ts'
+import { FeedbackStore } from './store/feedback-store.ts'
 import { TenantStore } from './store/tenant-store.ts'
 import {
   PLUGIN_BRIDGE_SYMBOL,
@@ -258,6 +260,8 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
   const storePath = join(dataRoot, 'storages', 'multi-tenancy.json')
   const store = new TenantStore(storePath)
   await store.load()
+  const feedbackStore = new FeedbackStore(storePath)
+  await feedbackStore.load()
 
   const getConfig = (): MultiTenancyConfig => {
     const base = resolveConfig(rawConfig)
@@ -480,6 +484,10 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
   }
   const adminHandler = createAdminApiHandler(adminDeps)
   const desktopAdminHandler = createDesktopAdminFetchHandler(adminDeps)
+  const feedbackHandler = createFeedbackApiHandler({
+    feedbackStore,
+    authenticateRequest: (req) => guard.authenticateRequest(req),
+  })
 
   // 1. 注册 remoteAccess RBAC 策略 & session/create 新会话放行守卫
   ctx.inject(['remoteAccess'], (raCtx) => {
@@ -609,6 +617,16 @@ export async function apply(rawCtx: Context, rawConfig?: Partial<MultiTenancyCon
           handler: adminHandler as never,
         }),
       'multi-tenancy: admin api routes',
+    )
+    webCtx.effect(
+      () =>
+        webServer.register({
+          kind: 'prefix',
+          path: FEEDBACK_API_BASE_PATH,
+          auth: 'anonymous',
+          handler: feedbackHandler as never,
+        }),
+      'multi-tenancy: feedback api routes',
     )
 
     // 优先于 DSH 内置 token 认证执行 webserver/authorize（必须传 global: true 跨插件 isolation 生效）：

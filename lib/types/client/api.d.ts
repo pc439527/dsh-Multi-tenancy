@@ -113,6 +113,33 @@ export interface AuthStatusPayload {
     desktopUnsupported?: boolean;
     reason?: string;
 }
+export type FeedbackCategory = 'bug' | 'feature' | 'permission' | 'other';
+export type FeedbackStatus = 'open' | 'replied' | 'closed';
+export interface ClientFeedbackImage {
+    id: string;
+    filename: string;
+    mimeType: string;
+    size: number;
+    url: string;
+}
+export interface ClientFeedbackItem {
+    id: string;
+    userId: string;
+    username: string;
+    displayName: string;
+    category: FeedbackCategory;
+    title: string;
+    content: string;
+    images: ClientFeedbackImage[];
+    status: FeedbackStatus;
+    adminReply?: string;
+    adminReplyBy?: string;
+    adminReplyAt?: number;
+    closedBy?: string;
+    closedAt?: number;
+    createdAt: number;
+    updatedAt: number;
+}
 export declare const AUTH_CHANGED_EVENT = "dsh-multi-tenancy:auth-changed";
 export declare function isDesktopClientOrigin(): boolean;
 export declare function isDesktopTransport(): boolean;
@@ -173,3 +200,17 @@ export declare function updateTenantUser(userId: string, patch: Partial<{
 }>): Promise<ClientTenantUser>;
 export declare function revokeTenantUser(userId: string): Promise<void>;
 export declare function deleteTenantUser(userId: string): Promise<void>;
+export declare function fetchFeedbackList(): Promise<{
+    items: ClientFeedbackItem[];
+    openCount: number;
+}>;
+export declare function submitFeedback(input: {
+    category: FeedbackCategory;
+    title: string;
+    content: string;
+    images: Array<{
+        dataUrl: string;
+    }>;
+}): Promise<ClientFeedbackItem>;
+export declare function replyFeedback(id: string, reply: string): Promise<ClientFeedbackItem>;
+export declare function updateFeedbackStatus(id: string, status: FeedbackStatus): Promise<ClientFeedbackItem>;

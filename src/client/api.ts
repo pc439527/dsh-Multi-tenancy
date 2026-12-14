@@ -86,8 +86,39 @@ export interface AuthStatusPayload {
   reason?: string
 }
 
+export type FeedbackCategory = 'bug' | 'feature' | 'permission' | 'other'
+export type FeedbackStatus = 'open' | 'replied' | 'closed'
+
+export interface ClientFeedbackImage {
+  id: string
+  filename: string
+  mimeType: string
+  size: number
+  url: string
+}
+
+export interface ClientFeedbackItem {
+  id: string
+  userId: string
+  username: string
+  displayName: string
+  category: FeedbackCategory
+  title: string
+  content: string
+  images: ClientFeedbackImage[]
+  status: FeedbackStatus
+  adminReply?: string
+  adminReplyBy?: string
+  adminReplyAt?: number
+  closedBy?: string
+  closedAt?: number
+  createdAt: number
+  updatedAt: number
+}
+
 const WEB_AUTH_BASE = '/plugins/dsh-multi-tenancy/auth'
 const WEB_API_BASE = '/plugins/dsh-multi-tenancy/api'
+const WEB_FEEDBACK_BASE = '/plugins/dsh-multi-tenancy/feedback'
 const DESKTOP_AUTH_URL = 'api/dsh-multi-tenancy/auth'
 const DESKTOP_ADMIN_URL = 'api/dsh-multi-tenancy/admin'
 const TENANT_TOKEN_HEADER = 'x-dsh-tenant-token'
@@ -496,4 +527,54 @@ export async function deleteTenantUser(userId: string): Promise<void> {
     return
   }
   await rawJsonRequest(`${WEB_API_BASE}/users/${encodeURIComponent(userId)}`, { method: 'DELETE' }, false)
+}
+
+export async function fetchFeedbackList(): Promise<{ items: ClientFeedbackItem[]; openCount: number }> {
+  const data = await rawJsonRequest<{ items: ClientFeedbackItem[]; openCount?: number }>(
+    WEB_FEEDBACK_BASE,
+    { method: 'GET' },
+    false,
+  )
+  return { items: data.items ?? [], openCount: data.openCount ?? 0 }
+}
+
+export async function submitFeedback(input: {
+  category: FeedbackCategory
+  title: string
+  content: string
+  images: Array<{ dataUrl: string }>
+}): Promise<ClientFeedbackItem> {
+  const data = await rawJsonRequest<{ item: ClientFeedbackItem }>(
+    WEB_FEEDBACK_BASE,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+    false,
+  )
+  return data.item
+}
+
+export async function replyFeedback(id: string, reply: string): Promise<ClientFeedbackItem> {
+  const data = await rawJsonRequest<{ item: ClientFeedbackItem }>(
+    `${WEB_FEEDBACK_BASE}/${encodeURIComponent(id)}/reply`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reply }),
+    },
+    false,
+  )
+  return data.item
+}
+
+export async function updateFeedbackStatus(id: string, status: FeedbackStatus): Promise<ClientFeedbackItem> {
+  const data = await rawJsonRequest<{ item: ClientFeedbackItem }>(
+    `${WEB_FEEDBACK_BASE}/${encodeURIComponent(id)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    },
+    false,
+  )
+  return data.item
 }
